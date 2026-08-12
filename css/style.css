@@ -1,0 +1,323 @@
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  height: 100%;
+  background: #05070d;
+  font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #dfe8ff;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+body { display: flex; justify-content: center; }
+
+#app {
+  position: relative;
+  width: 100%;
+  max-width: 430px;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: #0d1220;
+  box-shadow: 0 0 60px rgba(80, 110, 255, .12);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* ---------- 顶部 HUD ---------- */
+#hud {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px 6px;
+  font-size: 13px;
+  font-weight: 700;
+  flex: none;
+}
+.hud-item { white-space: nowrap; }
+.hud-item.mine { color: #7fd4a2; }
+.hud-item.enemy { color: #ff8d8d; }
+.hud-item.danger { color: #ff5a5a !important; animation: blink .5s infinite alternate; }
+@keyframes blink { to { opacity: .45; } }
+
+/* ---------- 战场 ---------- */
+#arena-wrap {
+  flex: 1;
+  position: relative;
+  min-height: 220px;
+  margin: 0 6px;
+  border: 1px solid #22304f;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0a0f1c;
+}
+#arena { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+
+/* ---------- 自走棋商店 ---------- */
+#shop {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px 2px;
+  align-items: stretch;
+}
+#shop-cards {
+  flex: 1;
+  display: flex;
+  gap: 6px;
+}
+.shop-card {
+  --rc: #98a2b3;
+  flex: 1;
+  min-height: 66px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  position: relative;
+  background: linear-gradient(#1c2740, #141d31);
+  border: 1.5px solid var(--rc);
+  border-radius: 12px;
+  color: #dfe8ff;
+  cursor: pointer;
+  padding: 3px 2px;
+  transition: transform .08s;
+}
+.shop-card:active { transform: scale(.95); }
+.shop-card.rar-N   { --rc: #5d6b80; }
+.shop-card.rar-R   { --rc: #4da3ff; }
+.shop-card.rar-SR  { --rc: #b06bff; box-shadow: 0 0 10px rgba(176, 107, 255, .35); }
+.shop-card.rar-SSR { --rc: #ffb020; box-shadow: 0 0 14px rgba(255, 176, 32, .5); animation: ssrGlow 1.2s infinite alternate; }
+@keyframes ssrGlow { to { box-shadow: 0 0 22px rgba(255, 176, 32, .85); } }
+.shop-card.sold { border-style: dashed; opacity: .35; cursor: default; }
+.shop-card.cant { filter: grayscale(.7); opacity: .55; }
+.sc-rar {
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 8.5px;
+  font-weight: 900;
+  color: #0d1220;
+  background: var(--rc);
+  padding: 1px 7px;
+  border-radius: 8px;
+  letter-spacing: .5px;
+}
+.sc-emoji { font-size: 21px; line-height: 1.15; margin-top: 3px; }
+.sc-name { font-size: 9.5px; color: #b9c7e8; }
+.sc-name b { color: #fff; }
+.sc-price { font-size: 10.5px; font-weight: 900; color: #ffd700; }
+.sc-sold { font-size: 18px; color: #57e88c; }
+
+#reroll-btn, #speed-btn {
+  flex: none;
+  width: 58px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: none;
+  border-radius: 12px;
+  color: #fff;
+  cursor: pointer;
+  transition: transform .08s, opacity .2s, filter .2s;
+}
+#reroll-btn:active, #speed-btn:active { transform: scale(.94); }
+#reroll-btn:disabled, #speed-btn:disabled { opacity: .4; filter: grayscale(.6); }
+#reroll-btn { background: linear-gradient(135deg, #7b5cff, #4b7bff); }
+#speed-btn { background: linear-gradient(135deg, #ff8a3c, #ff5a5a); }
+#speed-btn.speeding { background: linear-gradient(135deg, #2fbf8f, #1d9bf0); }
+.mini-title { font-size: 15px; font-weight: 900; }
+.mini-sub { font-size: 9px; opacity: .9; font-weight: 700; }
+
+/* ---------- 背包（列=路线，排=前后） ---------- */
+#backpack {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 7px;
+  padding: 8px 10px 2px;
+}
+.cell {
+  aspect-ratio: 1.15;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 25px;
+  background: linear-gradient(#1c2740, #161f33);
+  border: 1px solid #2a3a5e;
+  border-radius: 12px;
+  touch-action: none;
+  cursor: pointer;
+}
+.cell.empty { opacity: .5; border-style: dashed; }
+.cell.selected { box-shadow: 0 0 0 2px #6d8bff; }
+.cell.drag-src { opacity: .3; }
+.cell.pulse { animation: pulse .6s 2; }
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 200, 60, .9); }
+  100% { box-shadow: 0 0 0 14px rgba(255, 200, 60, 0); }
+}
+.cell-lvl {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  line-height: 17px;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 900;
+  color: #fff;
+  background: #4da3ff;
+  border-radius: 9px;
+  padding: 0 3px;
+  box-shadow: 0 1px 4px rgba(0,0,0,.5);
+}
+.cell-buff {
+  position: absolute;
+  bottom: 2px;
+  left: 4px;
+  font-size: 9px;
+  color: #57e88c;
+  font-weight: 900;
+}
+
+/* ---------- 信息栏 ---------- */
+#info-bar {
+  flex: none;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px 4px;
+  font-size: 11px;
+  color: #8fa3c8;
+}
+#info-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sell-btn {
+  flex: none;
+  border: 1px solid #5b3742;
+  background: #2a1a22;
+  color: #ff8d8d;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 12px;
+}
+
+/* ---------- 出售区（拖拽时覆盖商店行） ---------- */
+#sell-zone {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed #ff6b6b;
+  border-radius: 12px;
+  background: rgba(200, 40, 50, .38);
+  color: #ffb3b3;
+  font-weight: 900;
+  font-size: 14px;
+  backdrop-filter: blur(2px);
+}
+#sell-zone.hover { background: rgba(255, 60, 70, .6); color: #fff; }
+
+/* ---------- 拖拽幽灵 ---------- */
+.ghost {
+  position: fixed;
+  z-index: 99;
+  pointer-events: none;
+  font-size: 34px;
+  transform: translate(-50%, -50%) scale(1.1);
+  filter: drop-shadow(0 4px 10px rgba(0,0,0,.6));
+}
+
+/* ---------- 提示 ---------- */
+#toasts {
+  position: fixed;
+  top: 13%;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  z-index: 70;
+  pointer-events: none;
+}
+.toast {
+  background: rgba(12, 18, 34, .94);
+  border: 1px solid #33456e;
+  color: #dfe8ff;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 8px 16px;
+  border-radius: 20px;
+  animation: toastIn .25s, toastOut .35s 2.1s forwards;
+}
+@keyframes toastIn { from { transform: translateY(-12px); opacity: 0; } }
+@keyframes toastOut { to { transform: translateY(-8px); opacity: 0; } }
+
+/* ---------- 遮罩层 ---------- */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 7, 14, .72);
+  backdrop-filter: blur(3px);
+}
+[hidden] { display: none !important; }
+
+/* ---------- 面板（开始 / 结算） ---------- */
+.panel {
+  width: 272px;
+  padding: 28px 22px 22px;
+  text-align: center;
+  background: linear-gradient(#1b2438, #121a2c);
+  border: 1px solid #34446e;
+  border-radius: 20px;
+}
+.panel-emoji { font-size: 40px; }
+.panel h2 { font-size: 20px; margin: 10px 0 8px; }
+.panel p { font-size: 13px; color: #9db1d8; line-height: 1.95; }
+.panel .rules { text-align: left; display: inline-block; }
+.primary-btn {
+  margin-top: 18px;
+  width: 100%;
+  height: 48px;
+  border: none;
+  border-radius: 14px;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  color: #fff;
+  background: linear-gradient(135deg, #7b5cff, #4b7bff);
+  cursor: pointer;
+}
+.primary-btn:active { transform: scale(.97); }
+
+/* ---------- SSR 彩带 ---------- */
+.confetti {
+  position: fixed;
+  top: -16px;
+  width: 8px;
+  height: 14px;
+  z-index: 60;
+  border-radius: 2px;
+  pointer-events: none;
+  animation: confFall linear forwards;
+}
+@keyframes confFall { to { transform: translateY(108vh) rotate(760deg); } }

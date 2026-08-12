@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0d1220">
+<title>球球守塔 · AI对战 TowerNBall</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏯</text></svg>">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+  <header id="hud">
+    <div class="hud-item mine" id="hud-hp">❤️ 100</div>
+    <div class="hud-item" id="hud-coins">💰 30</div>
+    <div class="hud-item" id="hud-wave">🏆 最佳0</div>
+    <div class="hud-item enemy" id="hud-ehp">🤖 ❤️ 100</div>
+  </header>
+
+  <div id="arena-wrap"><canvas id="arena"></canvas></div>
+
+  <div id="shop">
+    <div id="shop-cards"></div>
+    <button id="reroll-btn"><span class="mini-title">🔄</span><span class="mini-sub">💰2 刷新</span></button>
+    <button id="speed-btn" disabled><span class="mini-title" id="speed-label">⏩x1</span><span class="mini-sub">加速</span></button>
+  </div>
+
+  <div id="backpack"></div>
+
+  <div id="info-bar">
+    <span id="info-text">球放哪列就守哪路 · 上排前压 · 下排守家</span>
+    <button id="sell-btn" hidden>出售 💰0</button>
+  </div>
+
+  <div id="sell-zone" hidden>🗑️ 拖到这里出售</div>
+</div>
+
+<div id="toasts"></div>
+
+<div id="start" class="overlay">
+  <div class="panel">
+    <div class="panel-emoji">🏯⚔️🤖</div>
+    <h2>球球守塔 · AI 对战</h2>
+    <p class="rules">
+      🛒 商店选卡买球，💰2 随时刷新<br>
+      📍 球放哪列就守哪路，前后排分工<br>
+      🤏 相同球拖到一起合成升级<br>
+      ⚔️ 击杀攒攻击槽，自动突袭对面<br>
+      🏆 先打崩对手城堡就赢！
+    </p>
+    <button id="start-btn" class="primary-btn">开 始 对 战</button>
+  </div>
+</div>
+
+<div id="gameover" class="overlay" hidden>
+  <div class="panel">
+    <div class="panel-emoji" id="over-emoji">🏯💥😭</div>
+    <h2 id="over-title">城堡沦陷了…</h2>
+    <p id="over-stats"></p>
+    <button id="restart-btn" class="primary-btn">再 来 一 局</button>
+  </div>
+</div>
+
+<script src="js/config.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/game.js"></script>
+<script src="js/render.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
