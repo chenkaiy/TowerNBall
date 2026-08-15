@@ -6,20 +6,28 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#0d1220">
-<title>球球守塔 · AI对战 TowerNBall</title>
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<title>球球守塔 · 段位对战 TowerNBall</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏯</text></svg>">
-<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/style.css?v=6">
 </head>
 <body>
 <div id="app">
   <header id="hud">
+    <div class="hud-item rank" id="hud-rank">🥉青铜★</div>
     <div class="hud-item mine" id="hud-hp">❤️ 100</div>
     <div class="hud-item" id="hud-coins">💰 30</div>
-    <div class="hud-item" id="hud-wave">🏆 最佳0</div>
-    <div class="hud-item enemy" id="hud-ehp">🤖 ❤️ 100</div>
+    <div class="hud-item" id="hud-wave">🏆0</div>
+    <div class="hud-item enemy" id="hud-ehp">🤖 100</div>
   </header>
 
   <div id="arena-wrap"><canvas id="arena"></canvas></div>
+
+  <div id="shop-head">
+    <span id="mirror-tag">🤝 与对手同牌</span>
+    <button id="codex-btn">✨ 融合表</button>
+  </div>
 
   <div id="shop">
     <div id="shop-cards"></div>
@@ -27,10 +35,10 @@
     <button id="speed-btn" disabled><span class="mini-title" id="speed-label">⏩x1</span><span class="mini-sub">加速</span></button>
   </div>
 
-  <div id="backpack"></div>
+  <div id="slots"></div>
 
   <div id="info-bar">
-    <span id="info-text">球放哪列就守哪路 · 上排前压 · 下排守家</span>
+    <span id="info-text">滑动板子瞄准弱弹 · 商店卡可直接点到已有球上合成</span>
     <button id="sell-btn" hidden>出售 💰0</button>
   </div>
 
@@ -42,15 +50,28 @@
 <div id="start" class="overlay">
   <div class="panel">
     <div class="panel-emoji">🏯⚔️🤖</div>
-    <h2>球球守塔 · AI 对战</h2>
+    <h2>球球守塔 · 段位对战</h2>
     <p class="rules">
-      🛒 商店选卡买球，💰2 随时刷新<br>
-      📍 球放哪列就守哪路，前后排分工<br>
-      🤏 相同球拖到一起合成升级<br>
-      ⚔️ 击杀攒攻击槽，自动突袭对面<br>
-      🏆 先打崩对手城堡就赢！
+      🎮 滑动板子瞄准，板子会自动打出弱弹<br>
+      🛒 商店买球；<b>满 4 格时把卡点到已有球上就能合成</b><br>
+      ✨ 同元素同级升级，<b>异元素同级融合出新球</b><br>
+      ⚡ 接到自己的球会加蓄能（板心接双倍）<br>
+      🏆 先打崩对手城堡就赢，胜负影响段位
     </p>
-    <button id="start-btn" class="primary-btn">开 始 对 战</button>
+    <div class="panel-btns">
+      <button id="rules-btn" class="ghost-btn">看融合表</button>
+      <button id="start-btn" class="primary-btn" type="button" disabled>加 载 中 …</button>
+    </div>
+  </div>
+</div>
+
+<div id="codex" class="overlay" hidden>
+  <div class="panel wide">
+    <div class="panel-emoji">✨</div>
+    <h2>融合配方</h2>
+    <p class="tip">两球<b>等级相同</b>才能合：同元素→升级，异元素→融合</p>
+    <div id="codex-list"></div>
+    <button id="codex-close" class="primary-btn">知道了</button>
   </div>
 </div>
 
@@ -63,11 +84,50 @@
   </div>
 </div>
 
-<script src="js/config.js"></script>
-<script src="js/audio.js"></script>
-<script src="js/game.js"></script>
-<script src="js/render.js"></script>
-<script src="js/ui.js"></script>
-<script src="js/main.js"></script>
+<div id="fatal" hidden>
+  <h3>😵 游戏启动失败</h3>
+  <pre id="fatal-msg"></pre>
+  <p>请按 Ctrl+F5 强制刷新；若仍失败，把上面的报错发给开发者。</p>
+</div>
+
+<script>
+// 按顺序加载脚本。本地调试时带时间戳，彻底避免改完代码却跑着旧缓存的问题。
+(function () {
+  var BUILD = '9';
+  var local = location.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  var v = local ? Date.now() : BUILD;
+  var files = ['js/config.js', 'js/audio.js', 'js/game.js', 'js/render.js', 'js/ui.js', 'js/main.js'];
+
+  function fatal(msg) {
+    try { if (window.Sfx) Sfx.mute(); } catch (e) {}
+    try { if (typeof Game !== 'undefined' && Game.state) Game.state.phase = 'over'; } catch (e) {}
+    var box = document.getElementById('fatal');
+    document.getElementById('fatal-msg').textContent = msg;
+    box.hidden = false;
+    var start = document.getElementById('start');
+    if (start) start.hidden = true;
+  }
+  window.__fatal = fatal;
+  window.addEventListener('error', function (e) {
+    if (e.message) fatal(e.message + '\n' + (e.filename || '').split('/').pop() + ':' + e.lineno);
+  });
+
+  (function next(i) {
+    if (i >= files.length) {
+      var btn = document.getElementById('start-btn');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '开 始 对 战';
+      }
+      return;
+    }
+    var s = document.createElement('script');
+    s.src = files[i] + '?v=' + v;
+    s.onload = function () { next(i + 1); };
+    s.onerror = function () { fatal('无法加载 ' + files[i] + '\n请确认文件存在，或用本地服务器打开。'); };
+    document.head.appendChild(s);
+  })(0);
+})();
+</script>
 </body>
 </html>

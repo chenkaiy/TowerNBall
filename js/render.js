@@ -1,12 +1,12 @@
 // ============================================================
-//  战场渲染（Canvas）：上半场 AI · 下半场玩家 · 弹幕海
+//  战场渲染（Canvas）：上半场 AI · 下半场玩家 · 板子 · 蓄能
 // ============================================================
 const Render = {
   canvas: null,
   ctx: null,
   dpr: 1,
   stars: [],
-  glowCache: {},   // 预渲染发光精灵图：大量弹幕的性能关键
+  glowCache: {},
 
   init(canvas) {
     this.canvas = canvas;
@@ -17,6 +17,7 @@ const Render = {
     }));
   },
 
+  // 预渲染发光精灵图：蓄能光晕用
   glowSprite(color) {
     let sp = this.glowCache[color];
     if (sp) return sp;
@@ -67,70 +68,25 @@ const Render = {
     ctx.save();
     if (s.shake > 0.2) ctx.translate(rand(-s.shake, s.shake) * 0.5, rand(-s.shake, s.shake) * 0.5);
 
-    this.drawLanes(ctx, W, s);
-    this.drawZonePreview(ctx, s);
+    this.drawZones(ctx, s);
     this.drawRift(ctx, W, s);
     this.drawCastle(ctx, W, H, s.p);
     this.drawCastle(ctx, W, H, s.e);
     this.drawBricks(ctx, s.p, s);
     this.drawBricks(ctx, s.e, s);
     this.drawFx(ctx, s);
-    this.drawBullets(ctx, s.p);
-    this.drawBullets(ctx, s.e);
-    this.drawBalls(ctx, s.p);
-    this.drawBalls(ctx, s.e);
+    this.drawPaddleShots(ctx, s.p);
+    this.drawPaddleShots(ctx, s.e);
+    this.drawPaddle(ctx, s.e, s);
+    this.drawPaddle(ctx, s.p, s);
+    this.drawBalls(ctx, s.p, s);
+    this.drawBalls(ctx, s.e, s);
     this.drawComets(ctx, s);
     this.drawTexts(ctx, s);
     this.drawStatus(ctx, W, H, s);
+    this.drawCombo(ctx, W, H, s);
 
     ctx.restore();
-  },
-
-  // 5 路兵线参考线（很淡）
-  drawLanes(ctx, W, s) {
-    const lw = Game.laneW();
-    ctx.strokeStyle = 'rgba(150, 170, 220, .06)';
-    ctx.lineWidth = 1;
-    for (let i = 1; i < CFG.GRID_COLS; i++) {
-      const x = i * lw;
-      ctx.beginPath();
-      ctx.moveTo(x, s.e.yMin + 20);
-      ctx.lineTo(x, s.e.yMax);
-      ctx.moveTo(x, s.p.yMin);
-      ctx.lineTo(x, s.p.yMax - 20);
-      ctx.stroke();
-    }
-  },
-
-  // 选中/拖动球时高亮它的防区（哪一路 + 前排/后排）
-  drawZonePreview(ctx, s) {
-    const slot = s.previewSlot;
-    if (slot == null) return;
-    const side = s.p;
-    const cell = side.grid[slot];
-    const col = slot % CFG.GRID_COLS;
-    const row = Math.floor(slot / CFG.GRID_COLS);
-    const lw = Game.laneW();
-    const h = side.yMax - side.yMin;
-    const bandY = row === 0 ? side.yMin : side.yMin + h * 0.5;
-    const bandH = h * 0.5;
-    const color = cell && cell.kind === 'ball' ? CFG.BALL_TYPES[cell.type].color : '#8fa3c8';
-
-    ctx.globalAlpha = 0.10 + 0.04 * Math.sin(s.time * 5);
-    ctx.fillStyle = color;
-    ctx.fillRect(col * lw, bandY, lw, bandH);
-    ctx.globalAlpha = 0.5;
-    ctx.setLineDash([5, 5]);
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(col * lw + 1.5, bandY + 1.5, lw - 3, bandH - 3);
-    ctx.setLineDash([]);
-    // 巡逻锚点
-    const zp = Game.zonePoint(side, slot);
-    ctx.beginPath();
-    ctx.arc(zp.x, zp.y, 5 + 2 * Math.sin(s.time * 5), 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
   },
 
   drawRift(ctx, W, s) {
@@ -157,10 +113,82 @@ const Render = {
     ctx.fillRect(W - ew, mid - 6, ew, 3);
   },
 
+  drawPaddleShots(ctx, side) {
+    ctx.fillStyle = '#c9d6f0';
+    for (const sh of side.shots) {
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.arc(sh.x, sh.y, sh.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  },
+
+  // 板子：接球瞬间发光，磁力场用虚线显示判定范围
+  drawPaddle(ctx, side, s) {
+    const p = side.paddle;
+    const w = Game.paddleW(side), h = CFG.PADDLE_H;
+    const x = p.x - w / 2, y = side.paddleY - h / 2;
+    const mag = Game.magnetPx(side);
+    const main = side.isAI ? '#ff7a8f' : '#5ec8ff';
+    const lit = side.isAI ? '#ffd0d8' : '#d8f2ff';
+
+    if (mag > 0) {
+      ctx.globalAlpha = 0.22 + 0.08 * Math.sin(s.time * 4);
+      ctx.strokeStyle = '#c47bff';
+      ctx.setLineDash([3, 4]);
+      ctx.lineWidth = 1;
+      this.roundRect(ctx, x - mag, y - 3, w + mag * 2, h + 6, 6);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.save();
+    ctx.shadowColor = main;
+    ctx.shadowBlur = 10 + p.flash * 18;
+    const g = ctx.createLinearGradient(x, y, x, y + h);
+    g.addColorStop(0, lit);
+    g.addColorStop(1, main);
+    ctx.fillStyle = g;
+    this.roundRect(ctx, x, y, w, h, h / 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 板心（完美接球判定区）
+    const cw = w * CFG.PERFECT_ZONE;
+    ctx.globalAlpha = 0.55 + p.flash * 0.45;
+    ctx.fillStyle = '#ffd23c';
+    this.roundRect(ctx, p.x - cw / 2, y + 2, cw, h - 4, (h - 4) / 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  },
+
+  drawZones(ctx, s) {
+    for (const z of s.zones) {
+      const left = z.until - s.time;
+      const fade = clamp(left / 1.2, 0, 1) * clamp(z.t / 0.2, 0, 1);
+      const pulse = 0.7 + 0.3 * Math.sin(s.time * 7);
+      const g = ctx.createRadialGradient(z.x, z.y, 0, z.x, z.y, z.r);
+      g.addColorStop(0, `rgba(255, 180, 60, ${0.34 * fade})`);
+      g.addColorStop(0.6, `rgba(255, 96, 30, ${0.22 * fade})`);
+      g.addColorStop(1, 'rgba(255, 60, 20, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.5 * fade * pulse;
+      ctx.strokeStyle = '#ff8a3c';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  },
+
   drawCastle(ctx, W, H, side) {
     const isP = side.key === 'p';
     const dy = side.dangerY;
-    ctx.strokeStyle = isP ? 'rgba(120, 180, 255, .4)' : 'rgba(255, 90, 90, .4)';
+    ctx.strokeStyle = isP ? 'rgba(120, 180, 255, .35)' : 'rgba(255, 90, 90, .35)';
     ctx.lineWidth = 1.5;
     ctx.setLineDash([7, 7]);
     ctx.beginPath();
@@ -171,28 +199,20 @@ const Render = {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    if (isP) {
-      ctx.font = '26px serif';
-      ctx.fillText('🏯', W / 2, H - 18);
-      ctx.font = '12px serif';
-      ctx.fillText('👶', W / 2 + 15, H - 28);
-    } else {
-      ctx.font = '26px serif';
-      ctx.fillText('🏯', W / 2, 18);
-      ctx.font = '12px serif';
-      ctx.fillText('🤖', W / 2 + 15, 29);
-    }
+    ctx.font = '11px serif';
+    ctx.fillText(isP ? '👶' : '🤖', isP ? 18 : 18, isP ? H - 12 : 12);
 
     const pct = clamp(side.castleHp / CFG.CASTLE_HP, 0, 1);
-    const bw = 76, bx = W / 2 - bw / 2;
-    const by = isP ? H - 38 : 34;
+    const bw = 70, bx = W - bw - 10;
+    const by = isP ? H - 14 : 11;
     ctx.fillStyle = 'rgba(255,255,255,.14)';
-    ctx.fillRect(bx, by, bw, 5);
+    ctx.fillRect(bx, by, bw, 4);
     ctx.fillStyle = pct > 0.5 ? '#57e88c' : pct > 0.25 ? '#ffb020' : '#ff5a5a';
-    ctx.fillRect(bx, by, bw * pct, 5);
+    ctx.fillRect(bx, by, bw * pct, 4);
   },
 
   roundRect(ctx, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
     ctx.moveTo(x + r, y);
     ctx.arcTo(x + w, y, x + w, y + h, r);
@@ -223,10 +243,28 @@ const Render = {
         ctx.globalAlpha = born;
       }
       if (k.slowUntil > s.time) {
-        ctx.globalAlpha = born * 0.4;
+        ctx.globalAlpha = born * 0.35;
         ctx.fillStyle = '#7fd4ff';
         this.roundRect(ctx, k.x, k.y, k.w, k.h, 6);
         ctx.fill();
+        ctx.globalAlpha = born;
+      }
+      if (k.vuln && k.vuln.until > s.time) {
+        ctx.globalAlpha = born * 0.8;
+        ctx.strokeStyle = '#b6ff5e';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([3, 3]);
+        this.roundRect(ctx, k.x - 1.5, k.y - 1.5, k.w + 3, k.h + 3, 7);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = born;
+      }
+      if (k.stunUntil > s.time) {
+        ctx.globalAlpha = born * (0.5 + 0.4 * Math.sin(s.time * 22));
+        ctx.strokeStyle = '#7ecbff';
+        ctx.lineWidth = 2;
+        this.roundRect(ctx, k.x, k.y, k.w, k.h, 6);
+        ctx.stroke();
         ctx.globalAlpha = born;
       }
 
@@ -245,36 +283,24 @@ const Render = {
       }
       ctx.font = '8px serif';
       if (k.slowUntil > s.time) ctx.fillText('❄️', k.x + 7, k.y + 7);
-      if (k.poison && k.poison.until > s.time) ctx.fillText('☠️', k.x + k.w - 7, k.y + 7);
-      ctx.globalAlpha = 1;
-    }
-  },
-
-  // 弹幕：发光精灵图 drawImage + 速度方向拖尾，撑得起满屏光弹
-  drawBullets(ctx, side) {
-    for (const bu of side.bullets) {
-      const sp = this.glowSprite(bu.color);
-      const sz = bu.r * 4.6;
-      // 拖尾：沿速度反方向画 3 个渐隐残影
-      const tx = bu.vx * 0.045, ty = bu.vy * 0.045;
-      for (let i = 3; i >= 1; i--) {
-        const f = i / 3;
-        ctx.globalAlpha = 0.14 + 0.1 * (1 - f);
-        const ssz = sz * (1 - f * 0.45);
-        ctx.drawImage(sp, bu.x - tx * f - ssz / 2, bu.y - ty * f - ssz / 2, ssz, ssz);
+      if (k.poison && k.poison.until > s.time) {
+        ctx.fillText(k.poison.stacks > 1 ? '☠️' + k.poison.stacks : '☠️', k.x + k.w - 8, k.y + 7);
       }
+      if (k.stunUntil > s.time) ctx.fillText('💫', k.x + k.w / 2, k.y + 7);
       ctx.globalAlpha = 1;
-      ctx.drawImage(sp, bu.x - sz / 2, bu.y - sz / 2, sz, sz);
     }
   },
 
-  drawBalls(ctx, side) {
+  drawBalls(ctx, side, s) {
     for (const b of side.balls) {
-      const color = CFG.BALL_TYPES[b.type].color;
+      const info = CFG.BALL_TYPES[b.type];
+      const color = info.color;
+      const cf = b.charge / CFG.CHARGE_MAX;
+
       for (let i = 0; i < b.trail.length; i++) {
         const t = b.trail[i];
         const f = (i + 1) / b.trail.length;
-        ctx.globalAlpha = f * 0.22;
+        ctx.globalAlpha = f * (0.2 + cf * 0.2);
         ctx.fillStyle = color;
         ctx.beginPath();
         ctx.arc(t.x, t.y, b.r * f * 0.85, 0, Math.PI * 2);
@@ -282,9 +308,18 @@ const Render = {
       }
       ctx.globalAlpha = 1;
 
+      // 蓄能光晕：越满越亮越大
+      if (cf > 0) {
+        const sp = this.glowSprite(color);
+        const halo = b.r * (3.2 + cf * 2.2);
+        ctx.globalAlpha = 0.18 + cf * 0.32;
+        ctx.drawImage(sp, b.x - halo / 2, b.y - halo / 2, halo, halo);
+        ctx.globalAlpha = 1;
+      }
+
       ctx.save();
       ctx.shadowColor = color;
-      ctx.shadowBlur = 13;
+      ctx.shadowBlur = 12 + cf * 16;
       const g = ctx.createRadialGradient(b.x - b.r * 0.35, b.y - b.r * 0.35, b.r * 0.15, b.x, b.y, b.r);
       g.addColorStop(0, '#ffffff');
       g.addColorStop(0.35, color);
@@ -295,15 +330,28 @@ const Render = {
       ctx.fill();
       ctx.restore();
 
-      if (b.lvl >= 5) {
-        ctx.strokeStyle = '#ffd700';
-        ctx.lineWidth = 1.6;
+      // 蓄能进度环
+      if (cf > 0) {
+        ctx.strokeStyle = cf >= 1 ? '#ffd23c' : '#ffffff';
+        ctx.globalAlpha = cf >= 1 ? 0.95 : 0.7;
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(b.x, b.y, b.r + 2.5, 0, Math.PI * 2);
+        ctx.arc(b.x, b.y, b.r + 3.2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * cf);
         ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      // 融合球：外圈双环标识
+      if (info.tier === 2) {
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.5 + 0.3 * Math.sin(s.time * 5);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r + 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
       }
 
-      ctx.font = `900 ${Math.max(9, b.r * 0.95)}px system-ui, sans-serif`;
+      ctx.font = `900 ${Math.max(9, b.r * 0.9)}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 2.5;
@@ -400,7 +448,7 @@ const Render = {
       ctx.fillText(String(n), W / 2, H / 2 - 44);
       ctx.font = '700 13px system-ui, sans-serif';
       ctx.fillStyle = '#c9d6f5';
-      ctx.fillText('球放哪列就守哪路 · 先打崩对面就赢！', W / 2, H / 2 + 40);
+      ctx.fillText('滑动屏幕移动板子 · 接球积蓄能', W / 2, H / 2 + 40);
       ctx.globalAlpha = 1;
       return;
     }
@@ -420,6 +468,38 @@ const Render = {
       ctx.fillText(label, W / 2, mid + 0.5);
       ctx.globalAlpha = 1;
     }
+  },
+
+  // 连杀：贴在己方半场左下的小徽章，不挡视线
+  drawCombo(ctx, W, H, s) {
+    if (s.phase !== 'battle') return;
+    const p = s.p;
+    const remain = CFG.COMBO_WINDOW - (s.time - p.lastKillT);
+    if (p.combo < 2 || remain <= 0) return;
+    const fade = clamp(remain / 0.28, 0, 1);
+    const pulse = 1 + p.comboPulse * 0.12;
+    const x = 10, y = H - 56, w = 72, h = 22;
+    ctx.save();
+    ctx.globalAlpha = 0.88 * fade;
+    ctx.translate(x + w / 2, y + h / 2);
+    ctx.scale(pulse, pulse);
+    ctx.translate(-(x + w / 2), -(y + h / 2));
+    ctx.fillStyle = 'rgba(18, 22, 40, .82)';
+    this.roundRect(ctx, x, y, w, h, 11);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 210, 60, .45)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 9px system-ui, sans-serif';
+    ctx.fillStyle = '#8fa3c8';
+    ctx.fillText('COMBO', x + 8, y + h / 2 + 0.5);
+    ctx.textAlign = 'right';
+    ctx.font = '900 13px system-ui, sans-serif';
+    ctx.fillStyle = '#ffd23c';
+    ctx.fillText('×' + p.combo, x + w - 8, y + h / 2 + 0.5);
+    ctx.restore();
   },
 
   shade(hex, amt) {

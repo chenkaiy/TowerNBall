@@ -1,81 +1,95 @@
 // ============================================================
-//  球球守塔 TowerNBall · AI 对战版 —— 数值配置
-//  所有平衡性调整都改这里，不用动逻辑代码
+//  球球守塔 TowerNBall · 段位对战版 —— 数值配置
+//  4 球位上限 / 同级升级 · 异元素融合 / 板子接球蓄能 / 镜像商店
 // ============================================================
 const CFG = {
-  // ---------- 背包（列 = 防守路线，排 = 前排/后排） ----------
-  GRID_COLS: 5,
-  GRID_ROWS: 2,
+  // ---------- 球位（硬上限，制造取舍） ----------
+  SLOTS: 4,
 
   // ---------- 对战 ----------
   COUNTDOWN: 3,
-  RIFT_PAD: 8,                // 中线裂缝半宽
-  DANGER_PAD: 40,             // 防线离上下边缘的距离
-  METER_MAX: 8,               // 攻击槽：击杀满 8 个自动突袭对面
-  ATTACK_ELITE_FROM: 4,       // 第几波起突袭队升级为精英
-  AI: {
-    thinkMin: 1.2,            // AI 行动间隔（秒）
-    thinkMax: 2.2,
-    mergeSkill: 0.92,         // AI 发现可合成时执行的概率（调低=AI更笨）
-    relocateProb: 0.3,        // AI 空闲时把球换防到火力最重路线的概率
-  },
+  RIFT_PAD: 8,
+  DANGER_PAD: 46,             // 敌军越过此线即破防扣血
+  METER_MAX: 8,
+  ATTACK_ELITE_FROM: 4,
 
-  // ---------- 自走棋商店 ----------
-  SHOP_SIZE: 3,
-  REROLL_COST: 2,             // 手动刷新价格（每波开局免费换新）
-  PRICES: { N: 3, R: 5, SR: 8, SSR: 13 },
-  POOL_BALL_PCT: 78,          // 商店卡是"球"的概率(%)，其余为符文
-  INTEREST_PER: 10,           // 每存 10 金币，波开始时 +1 利息
-  INTEREST_CAP: 5,
-  // 稀有度概率随波数提升（自走棋式成长）
-  rarityWeights: (w) => ([
-    { key: 'N',   weight: Math.max(18, 62 - 3.2 * w) },
-    { key: 'R',   weight: 25 + Math.min(8, w * 0.8) },
-    { key: 'SR',  weight: 10 + Math.min(22, w * 1.6) },
-    { key: 'SSR', weight: 3 + Math.min(10, w * 0.7) },
-  ]),
-  RARITY_INFO: {
-    N:   { name: '普通', color: '#98a2b3', lvl: 1, tier: 1 },
-    R:   { name: '稀有', color: '#4da3ff', lvl: 2, tier: 1 },
-    SR:  { name: '史诗', color: '#b06bff', lvl: 3, tier: 2 },
-    SSR: { name: '传说', color: '#ffb020', lvl: 4, tier: 3 },
-  },
+  // ---------- 段位（AI 强度随段位提升，做出天梯匹配感） ----------
+  RANKS: [
+    { name: '青铜', emoji: '🥉', color: '#c08457' },
+    { name: '白银', emoji: '🥈', color: '#c3ccdd' },
+    { name: '黄金', emoji: '🥇', color: '#ffd23c' },
+    { name: '铂金', emoji: '💠', color: '#5ee8d0' },
+    { name: '钻石', emoji: '💎', color: '#5eb0ff' },
+    { name: '星耀', emoji: '🌟', color: '#c47bff' },
+    { name: '王者', emoji: '👑', color: '#ff8c3c' },
+  ],
+  STARS_PER_RANK: 3,
+  // 段位越高，对手手越准、脑子越快
+  aiByRank: (i) => ({
+    catch: Math.min(0.94, 0.52 + 0.065 * i),   // 板子接球成功率
+    think: Math.max(1.0, 2.5 - 0.2 * i),       // 决策间隔基准(秒)
+    merge: Math.min(1, 0.72 + 0.045 * i),      // 发现可合成时的执行率
+    paddleSpeed: 210 + 28 * i,
+  }),
 
-  // ---------- 球 ----------
+  // ---------- 板子（操作感 + 正反馈） ----------
+  PADDLE_W: 76,
+  PADDLE_H: 9,
+  PADDLE_OFF: 22,             // 板心距离己方外边缘
+  PADDLE_SPEED: 620,          // 键盘操作速度
+  PADDLE_MAX_ANGLE: 1.05,     // 边缘接球的最大偏折角(弧度)
+  PERFECT_ZONE: 0.28,         // 板心多大范围算完美接球
+  PERFECT_BOOST: 1.14,        // 完美接球的瞬时加速
+
+  // ---------- 板子弱弹（开局无球时的基础火力） ----------
+  PADDLE_SHOT_DMG: 2,
+  PADDLE_SHOT_INTERVAL: 0.22,
+  PADDLE_SHOT_SPEED: 400,
+  PADDLE_SHOT_R: 3.2,
+  PADDLE_SHOT_MAX: 36,
+
+  // ---------- 蓄能（接球奖励，永久保留不衰减） ----------
+  CHARGE_MAX: 25,             // 满蓄能 = 伤害翻近三倍，够练一整局
+  CHARGE_DMG_PER: 0.07,
+  CHARGE_PERFECT: 2,          // 完美接球给几层
+  CHARGE_NORMAL: 1,
+
+  // ---------- 元素球 ----------
+  // tier 1 = 基础元素（商店可买），tier 2 = 融合产物（只能合出来）
   BALL_TYPES: {
-    fire:    { name: '火球', emoji: '🔥', color: '#ff6242', baseDmg: 6, desc: '命中溅射，适合敌人扎堆的路' },
-    thunder: { name: '雷球', emoji: '⚡', color: '#ffd23c', baseDmg: 5, desc: '闪电链跳劈，清杂兵快' },
-    ice:     { name: '冰球', emoji: '❄️', color: '#5ec8ff', baseDmg: 4, desc: '减速敌人，放前排拖时间' },
-    poison:  { name: '毒球', emoji: '☠️', color: '#71e76e', baseDmg: 4, desc: '涂毒持续掉血，越早命中越赚' },
+    fire:    { name: '火球', emoji: '🔥', color: '#ff6242', baseDmg: 6, tier: 1, desc: '命中溅射，专治扎堆' },
+    thunder: { name: '雷球', emoji: '⚡', color: '#ffd23c', baseDmg: 5, tier: 1, desc: '闪电链跳劈，清杂兵快' },
+    ice:     { name: '冰球', emoji: '❄️', color: '#5ec8ff', baseDmg: 4, tier: 1, desc: '减速敌人，拖住推进' },
+    poison:  { name: '毒球', emoji: '☠️', color: '#71e76e', baseDmg: 4, tier: 1, desc: '涂毒持续掉血，越早越赚' },
+
+    plasma:  { name: '等离子', emoji: '💥', color: '#ff4fd8', baseDmg: 11, tier: 2, from: ['fire', 'thunder'], desc: '爆炸+连锁双清群，团战核弹' },
+    steam:   { name: '蒸汽球', emoji: '💨', color: '#9fe8ff', baseDmg: 9,  tier: 2, from: ['fire', 'ice'],     desc: '超大范围溅射，波及者全减速' },
+    lava:    { name: '熔岩球', emoji: '🌋', color: '#ff8a3c', baseDmg: 8,  tier: 2, from: ['fire', 'poison'],  desc: '留下灼烧地带，持续烧穿后排' },
+    frost:   { name: '霜电球', emoji: '🌩️', color: '#7ecbff', baseDmg: 9,  tier: 2, from: ['thunder', 'ice'],  desc: '麻痹定身，专克 BOSS 和精英' },
+    corrode: { name: '腐蚀球', emoji: '🧪', color: '#b6ff5e', baseDmg: 8,  tier: 2, from: ['thunder', 'poison'],desc: '穿透不反弹，破甲让全员多吃 40% 伤害' },
+    venom:   { name: '寒毒球', emoji: '💀', color: '#8affd0', baseDmg: 8,  tier: 2, from: ['ice', 'poison'],   desc: '减速+毒可叠 3 层，越拖越痛' },
   },
-  MAX_LEVEL: 7,
+  // 异元素融合表（键为两元素字母序拼接）
+  FUSIONS: {
+    'fire+thunder': 'plasma',
+    'fire+ice': 'steam',
+    'fire+poison': 'lava',
+    'ice+thunder': 'frost',
+    'poison+thunder': 'corrode',
+    'ice+poison': 'venom',
+  },
+
+  MAX_LEVEL: 6,
   LEVEL_MUL: 2.2,
-  LVL_COLORS: ['#98a2b3', '#4da3ff', '#35c46f', '#b06bff', '#ff8c3c', '#ff5a7a', '#ffb020'],
-  BALL_SPEED: 250,
+  LVL_COLORS: ['#98a2b3', '#4da3ff', '#35c46f', '#b06bff', '#ff8c3c', '#ff5a7a'],
+  BALL_SPEED: 265,
   BALL_R: 8,
-  BALL_R_PER_LVL: 1.6,
-  HIT_COOLDOWN: 0.22,         // 同一目标连续碰撞的间隔
+  BALL_R_PER_LVL: 1.5,
+  BALL_R_FUSION: 2.5,         // 融合球更大更显眼
+  HIT_COOLDOWN: 0.2,
+  MIN_VY_RATIO: 0.3,          // 防止球横向锁死
 
-  // ---------- 防区（布局的战略核心） ----------
-  // 球所在背包列 = 战场 5 路兵线之一；上排=前排(贴中线拦截)，下排=后排(守城)
-  STEER_ACCEL: 320,           // 巡逻转向力
-  CHASE_LANES: 1.0,           // 追击范围：本路中心 ± N 个路宽
-  FRONT_DEPTH: 0.28,          // 前排巡逻点在半场深度
-  BACK_DEPTH: 0.72,           // 后排巡逻点在半场深度
-
-  // ---------- 弹幕（画面卖点：满屏光弹） ----------
-  BULLET_DMG_PCT: 0.07,       // 单发弹幕伤害 = 球伤害 × 该值
-  BULLET_SPEED: 360,
-  BULLET_COUNT: (lvl) => 3 + lvl,                       // 每轮弹数
-  BULLET_INTERVAL: (lvl) => Math.max(0.38, 0.65 - 0.05 * (lvl - 1)),
-  BULLET_BOUNCES: 2,          // 弹幕撞侧墙反弹次数（增加滞空与交叉光路）
-  BULLET_SPREAD: 0.42,        // 扇形散布(弧度)
-  MAX_BULLETS: 320,           // 每方弹幕上限（性能）
-
-  // ---------- 连杀（爽感） ----------
-  COMBO_WINDOW: 1.2,          // 连杀判定窗口（秒）
-
-  // 元素效果
+  // ---------- 元素效果 ----------
   FIRE_SPLASH_PCT: 0.35,
   FIRE_RADIUS: (lvl) => 40 + 8 * lvl,
   THUNDER_PCT: 0.4,
@@ -87,20 +101,58 @@ const CFG = {
   POISON_PCT: 0.5,
   POISON_DUR: 3,
 
-  // ---------- 符文（相邻光环） ----------
-  ITEM_TYPES: {
-    atk:  { name: '战旗',   emoji: '⚔️', color: '#ff7a59', desc: (t) => `相邻球伤害 +${25 * t}%` },
-    spd:  { name: '疾风符', emoji: '🚀', color: '#59ffd1', desc: (t) => `相邻球速度 +${15 * t}%` },
-    gold: { name: '聚宝盆', emoji: '💰', color: '#ffd700', desc: (t) => `相邻球击杀 +${t}金币` },
-  },
-  ATK_PCT_PER_TIER: 0.25,
-  SPD_PCT_PER_TIER: 0.15,
-  GOLD_PER_TIER: 1,
-  MAX_TIER: 3,
-  TIER_NAMES: ['', 'Ⅰ', 'Ⅱ', 'Ⅲ'],
-  SAME_TYPE_BONUS: 0.15,
+  // 融合球专属
+  PLASMA_PCT: 0.7,
+  PLASMA_RADIUS: (lvl) => 62 + 10 * lvl,
+  PLASMA_CHAINS: (lvl) => 2 + Math.floor(lvl / 2),
+  STEAM_PCT: 0.55,
+  STEAM_RADIUS: (lvl) => 78 + 12 * lvl,
+  STEAM_SLOW_DUR: 2.2,
+  LAVA_DPS_PCT: 0.5,          // 地带每秒伤害 = 球伤害 × 该值
+  LAVA_RADIUS: (lvl) => 34 + 5 * lvl,
+  LAVA_DUR: 4,
+  FROST_STUN: (lvl) => 0.7 + 0.15 * lvl,
+  FROST_CHAINS: 1,
+  FROST_PCT: 0.45,
+  CORRODE_VULN: 0.4,          // 破甲：受到伤害 +40%
+  CORRODE_DUR: 5,
+  VENOM_STACK_MAX: 3,
+  VENOM_PCT: 0.42,
+  VENOM_DUR: 3.5,
+  VENOM_SLOW_DUR: 1.6,
 
-  // ---------- 敌军与波次（自动连续来袭） ----------
+  // ---------- 板子强化（第二条投资线，不占球位） ----------
+  PADDLE_UPGRADES: {
+    wide:    { name: '加宽板', emoji: '🛡️', color: '#5eb0ff', desc: (t) => `板子宽度 +${15 * t}%` },
+    magnet:  { name: '磁力场', emoji: '🧲', color: '#c47bff', desc: (t) => `接球判定范围 +${8 * t}px` },
+    charger: { name: '蓄能核心', emoji: '🔋', color: '#ffd23c', desc: (t) => `每次接球额外 +${t} 层蓄能` },
+    alchemy: { name: '炼金板', emoji: '💰', color: '#57e88c', desc: (t) => `每次接球 +${t} 金币` },
+  },
+  UP_MAX_TIER: 3,
+  UP_PRICES: [0, 6, 12, 20],
+  UP_WIDE_PCT: 0.15,
+  UP_MAGNET_PX: 8,
+  TIER_NAMES: ['', 'Ⅰ', 'Ⅱ', 'Ⅲ'],
+
+  // ---------- 镜像商店（公平性地基：双方同牌） ----------
+  SHOP_SIZE: 3,
+  REROLL_COST: 2,             // 自费刷新会打破镜像 = 花钱买变数
+  BALL_CARD_PCT: 70,
+  BALL_PRICES: [0, 3, 7, 13, 22],   // 按球等级定价
+  rarityWeights: (w) => ([
+    { key: 'N',   lvl: 1, weight: Math.max(20, 66 - 3.4 * w) },
+    { key: 'R',   lvl: 2, weight: 24 + Math.min(9, w * 0.9) },
+    { key: 'SR',  lvl: 3, weight: 8 + Math.min(22, w * 1.5) },
+    { key: 'SSR', lvl: 4, weight: 2 + Math.min(9, w * 0.6) },
+  ]),
+  RARITY_COLOR: { N: '#5d6b80', R: '#4da3ff', SR: '#b06bff', SSR: '#ffb020' },
+  INTEREST_PER: 10,
+  INTEREST_CAP: 5,
+
+  // ---------- 连杀 ----------
+  COMBO_WINDOW: 1.2,
+
+  // ---------- 敌军与波次 ----------
   BRICK_COLS: 7,
   BRICK_H: 24,
   BRICK_GAP: 5,
@@ -121,10 +173,11 @@ const CFG = {
   KILL_COIN: { normal: 2, elite: 5, boss: 40 },
   waveStipend:  (w) => 8 + 3 * w,
   perfectBonus: (w) => 10 + 2 * w,
-  ballValue: (lvl) => Math.ceil(3 * Math.pow(2, lvl - 1) * 0.5),   // 出售价：低于购入价，防套利
-  ITEM_VALUES: [0, 2, 6, 16],
+  ballValue: (lvl, tier) => Math.ceil(3 * Math.pow(2, lvl - 1) * (tier === 2 ? 1.1 : 0.55)),
 
   // ---------- 城堡 ----------
   CASTLE_HP: 100,
   LEAK_DMG: { normal: 5, elite: 10, boss: 30 },
 };
+
+CFG.fusionOf = (a, b) => CFG.FUSIONS[[a, b].sort().join('+')] || null;
