@@ -40,8 +40,7 @@ window.addEventListener('error', (e) => { window.__errors.push(`${e.message} @${
     const dt = Math.min(0.033, (ts - last) / 1000 || 0);
     last = ts;
     try {
-      const steps = (Game.state && Game.state.speed) || 1;
-      for (let i = 0; i < steps; i++) Game.update(dt);
+      Game.update(dt);
       Render.draw();
       UI.tick();
     } catch (err) {

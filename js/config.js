@@ -1,183 +1,205 @@
 // ============================================================
-//  球球守塔 TowerNBall · 段位对战版 —— 数值配置
-//  4 球位上限 / 同级升级 · 异元素融合 / 板子接球蓄能 / 镜像商店
+//  TowerNBall V2 · 发射阵列 + 战术节拍 —— 数值配置
+//  4 炮口 / 3 基础元素 / 一级自动升级 / 二阶选择进化
+//  全局专注 / 三颗心 / 战势槽 / 10 回合
+//
+//  V1 的金币、利息、稀有度、板子强化、单球蓄能、板子弱弹、六级成长
+//  已整体下线（旧数值见 V1 提交历史），本版只验证核心构筑与节拍。
 // ============================================================
 const CFG = {
-  // ---------- 球位（硬上限，制造取舍） ----------
-  SLOTS: 4,
+  // ---------- 炮口 ----------
+  CORES: 4,
 
-  // ---------- 对战 ----------
-  COUNTDOWN: 3,
-  RIFT_PAD: 8,
-  DANGER_PAD: 46,             // 敌军越过此线即破防扣血
+  // ---------- 对局节拍 ----------
+  PREPARE_TIME: 0,          // 0 = 不限时思考（首轮测试）；改成 6 即启用倒计时
+  COMBAT_TIME: 12,
+  RESOLVE_TIME: 1.2,
+  REVEAL_DELAY: 0.7,        // 玩家选完 → 揭示 AI 选择
+  LAUNCH_FLASH: 0.35,       // 发射瞬间的演出时长
+  ROUND_LIMIT: 10,
+  BOSS_ROUNDS: [4, 8],
+  SUDDEN_SPEED_STEP: 0.22,  // 骤死阶段每回合敌人提速比例，逼出胜负
+
+  // ---------- 生命：三颗心 ----------
+  HEARTS: 3,
+  BREACH_INVULN: 1.3,
+  BOSS_BREACH_COST: 2,
+
+  // ---------- 全局专注 ----------
+  FOCUS_MAX: 100,
+  FOCUS_NORMAL: 8,
+  FOCUS_PERFECT: 16,
+  FOCUS_DECAY: 9,
+  FOCUS_DMG_MAX: 0.35,      // 满专注只加 35%，操作不能碾压构筑
+  FOCUS_RAID_CLEAR: 20,     // 清空本轮突袭的专注爆发
+
+  // ---------- 战势槽 ----------
   METER_MAX: 8,
-  ATTACK_ELITE_FROM: 4,
+  METER_GAIN: { normal: 1, elite: 2, boss: 4 },
+  PERFECT_STREAK_FOR_METER: 3,
+  RAID_WARNING_TIME: 2.5,
 
-  // ---------- 段位（AI 强度随段位提升，做出天梯匹配感） ----------
-  RANKS: [
-    { name: '青铜', emoji: '🥉', color: '#c08457' },
-    { name: '白银', emoji: '🥈', color: '#c3ccdd' },
-    { name: '黄金', emoji: '🥇', color: '#ffd23c' },
-    { name: '铂金', emoji: '💠', color: '#5ee8d0' },
-    { name: '钻石', emoji: '💎', color: '#5eb0ff' },
-    { name: '星耀', emoji: '🌟', color: '#c47bff' },
-    { name: '王者', emoji: '👑', color: '#ff8c3c' },
-  ],
-  STARS_PER_RANK: 3,
-  // 段位越高，对手手越准、脑子越快
-  aiByRank: (i) => ({
-    catch: Math.min(0.94, 0.52 + 0.065 * i),   // 板子接球成功率
-    think: Math.max(1.0, 2.5 - 0.2 * i),       // 决策间隔基准(秒)
-    merge: Math.min(1, 0.72 + 0.045 * i),      // 发现可合成时的执行率
-    paddleSpeed: 210 + 28 * i,
-  }),
-
-  // ---------- 板子（操作感 + 正反馈） ----------
-  PADDLE_W: 76,
+  // ---------- 板子（本版固定，不再有强化线） ----------
+  PADDLE_W: 82,
   PADDLE_H: 9,
-  PADDLE_OFF: 22,             // 板心距离己方外边缘
-  PADDLE_SPEED: 620,          // 键盘操作速度
-  PADDLE_MAX_ANGLE: 1.05,     // 边缘接球的最大偏折角(弧度)
-  PERFECT_ZONE: 0.28,         // 板心多大范围算完美接球
-  PERFECT_BOOST: 1.14,        // 完美接球的瞬时加速
+  PADDLE_OFF: 20,
+  PADDLE_SPEED: 640,
+  PADDLE_MAX_ANGLE: 1.05,
+  PERFECT_ZONE: 0.3,
+  PERFECT_BOOST: 1.14,
+  MAGNET_PX: 6,             // 固定的接球宽容量
 
-  // ---------- 板子弱弹（开局无球时的基础火力） ----------
-  PADDLE_SHOT_DMG: 2,
-  PADDLE_SHOT_INTERVAL: 0.22,
-  PADDLE_SHOT_SPEED: 400,
-  PADDLE_SHOT_R: 3.2,
-  PADDLE_SHOT_MAX: 36,
-
-  // ---------- 蓄能（接球奖励，永久保留不衰减） ----------
-  CHARGE_MAX: 25,             // 满蓄能 = 伤害翻近三倍，够练一整局
-  CHARGE_DMG_PER: 0.07,
-  CHARGE_PERFECT: 2,          // 完美接球给几层
-  CHARGE_NORMAL: 1,
-
-  // ---------- 元素球 ----------
-  // tier 1 = 基础元素（商店可买），tier 2 = 融合产物（只能合出来）
+  // ---------- 三个基础元素 + 三种融合终极 ----------
+  //  成长树只有三层：一级材料 → 二阶分叉点 → 纯系三级 / 融合终极
+  BASE: ['fire', 'thunder', 'ice'],
   BALL_TYPES: {
-    fire:    { name: '火球', emoji: '🔥', color: '#ff6242', baseDmg: 6, tier: 1, desc: '命中溅射，专治扎堆' },
-    thunder: { name: '雷球', emoji: '⚡', color: '#ffd23c', baseDmg: 5, tier: 1, desc: '闪电链跳劈，清杂兵快' },
-    ice:     { name: '冰球', emoji: '❄️', color: '#5ec8ff', baseDmg: 4, tier: 1, desc: '减速敌人，拖住推进' },
-    poison:  { name: '毒球', emoji: '☠️', color: '#71e76e', baseDmg: 4, tier: 1, desc: '涂毒持续掉血，越早越赚' },
-
-    plasma:  { name: '等离子', emoji: '💥', color: '#ff4fd8', baseDmg: 11, tier: 2, from: ['fire', 'thunder'], desc: '爆炸+连锁双清群，团战核弹' },
-    steam:   { name: '蒸汽球', emoji: '💨', color: '#9fe8ff', baseDmg: 9,  tier: 2, from: ['fire', 'ice'],     desc: '超大范围溅射，波及者全减速' },
-    lava:    { name: '熔岩球', emoji: '🌋', color: '#ff8a3c', baseDmg: 8,  tier: 2, from: ['fire', 'poison'],  desc: '留下灼烧地带，持续烧穿后排' },
-    frost:   { name: '霜电球', emoji: '🌩️', color: '#7ecbff', baseDmg: 9,  tier: 2, from: ['thunder', 'ice'],  desc: '麻痹定身，专克 BOSS 和精英' },
-    corrode: { name: '腐蚀球', emoji: '🧪', color: '#b6ff5e', baseDmg: 8,  tier: 2, from: ['thunder', 'poison'],desc: '穿透不反弹，破甲让全员多吃 40% 伤害' },
-    venom:   { name: '寒毒球', emoji: '💀', color: '#8affd0', baseDmg: 8,  tier: 2, from: ['ice', 'poison'],   desc: '减速+毒可叠 3 层，越拖越痛' },
+    fire: {
+      base: true, emoji: '🔥', color: '#ff6242', shape: 'spiky',
+      names: ['火球', '烈焰球', '炼狱火球'],
+      descs: ['命中爆炸，溅射周围', '爆炸范围更大、伤害更高', '双弹大火球，每 4 次碰撞触发超级爆炸'],
+    },
+    thunder: {
+      base: true, emoji: '⚡', color: '#ffd23c', shape: 'bolt',
+      names: ['雷球', '惊雷球', '雷神球'],
+      descs: ['命中放出闪电链', '闪电链更长更密', '双弹高连锁，完美接球追加一次雷击'],
+    },
+    ice: {
+      base: true, emoji: '❄️', color: '#5ec8ff', shape: 'crystal',
+      names: ['冰球', '寒冰球', '永冻球'],
+      descs: ['命中减速敌人', '减速更强、范围波及', '双弹强控，累计命中冻结一整排'],
+    },
+    plasma: {
+      base: false, emoji: '💥', color: '#ff4fd8', shape: 'core',
+      from: ['fire', 'thunder'], names: ['等离子'],
+      descs: ['爆炸后从爆心向周围释放闪电，密集与分散通吃'],
+    },
+    steam: {
+      base: false, emoji: '💨', color: '#9fe8ff', shape: 'core',
+      from: ['fire', 'ice'], names: ['蒸汽'],
+      descs: ['超大范围溅射，命中者减速并被击退，专防战线下压'],
+    },
+    frost: {
+      base: false, emoji: '🌩️', color: '#7ecbff', shape: 'core',
+      from: ['ice', 'thunder'], names: ['霜电'],
+      descs: ['连锁命中造成短暂定身，对精英和 BOSS 效果拔群'],
+    },
   },
-  // 异元素融合表（键为两元素字母序拼接）
   FUSIONS: {
     'fire+thunder': 'plasma',
     'fire+ice': 'steam',
-    'fire+poison': 'lava',
     'ice+thunder': 'frost',
-    'poison+thunder': 'corrode',
-    'ice+poison': 'venom',
   },
 
-  MAX_LEVEL: 6,
-  LEVEL_MUL: 2.2,
-  LVL_COLORS: ['#98a2b3', '#4da3ff', '#35c46f', '#b06bff', '#ff8c3c', '#ff5a7a'],
-  BALL_SPEED: 265,
-  BALL_R: 8,
-  BALL_R_PER_LVL: 1.5,
-  BALL_R_FUSION: 2.5,         // 融合球更大更显眼
+  // ---------- 伤害：一级 1.0 / 二阶 2.1 / 终极按两颗弹珠合计 ----------
+  BASE_DMG: { fire: 16, thunder: 13, ice: 12 },
+  LVL_MUL: [1, 2.1, 2.6],   // 三级是"每颗弹珠"倍率，终极发 2 颗 => 合计 5.2
+  FUSION_MUL: 2.4,          // 融合终极每颗 => 合计 4.8，靠机制补差价
+  CAPSTONE_PROJECTILES: 2,
+
+  // 弹珠速度按"横穿己方半场需要几秒"折算，屏幕高矮不影响命中频率
+  BALL_CROSS: 0.95,
+  BALL_SPEED_MIN: 260,
+  BALL_SPEED_MAX: 480,
+  BALL_R: [7.5, 9.5, 11],
+  BALL_R_FUSION: 10.5,
   HIT_COOLDOWN: 0.2,
-  MIN_VY_RATIO: 0.3,          // 防止球横向锁死
+  MIN_VY_RATIO: 0.32,
+  SATELLITE_SPREAD: 0.42,   // 终极双弹的初始角度差
 
   // ---------- 元素效果 ----------
-  FIRE_SPLASH_PCT: 0.35,
-  FIRE_RADIUS: (lvl) => 40 + 8 * lvl,
-  THUNDER_PCT: 0.4,
-  THUNDER_CHAINS: (lvl) => 1 + Math.floor(lvl / 2),
-  THUNDER_RANGE: 150,
-  ICE_DUR: (lvl) => 1.2 + 0.3 * lvl,
-  ICE_SLOW: 0.45,
-  ICE_SLOW_BOSS: 0.75,
-  POISON_PCT: 0.5,
-  POISON_DUR: 3,
+  FIRE_SPLASH_PCT: [0.35, 0.45, 0.55],
+  FIRE_RADIUS: [46, 62, 78],
+  FIRE_NOVA_EVERY: 4,       // 炼狱火球每 N 次碰撞触发超级爆炸
+  FIRE_NOVA_RADIUS: 128,
+  FIRE_NOVA_PCT: 1.1,
 
-  // 融合球专属
-  PLASMA_PCT: 0.7,
-  PLASMA_RADIUS: (lvl) => 62 + 10 * lvl,
-  PLASMA_CHAINS: (lvl) => 2 + Math.floor(lvl / 2),
-  STEAM_PCT: 0.55,
-  STEAM_RADIUS: (lvl) => 78 + 12 * lvl,
-  STEAM_SLOW_DUR: 2.2,
-  LAVA_DPS_PCT: 0.5,          // 地带每秒伤害 = 球伤害 × 该值
-  LAVA_RADIUS: (lvl) => 34 + 5 * lvl,
-  LAVA_DUR: 4,
-  FROST_STUN: (lvl) => 0.7 + 0.15 * lvl,
-  FROST_CHAINS: 1,
-  FROST_PCT: 0.45,
-  CORRODE_VULN: 0.4,          // 破甲：受到伤害 +40%
-  CORRODE_DUR: 5,
-  VENOM_STACK_MAX: 3,
-  VENOM_PCT: 0.42,
-  VENOM_DUR: 3.5,
-  VENOM_SLOW_DUR: 1.6,
+  THUNDER_PCT: [0.4, 0.5, 0.6],
+  THUNDER_CHAINS: [2, 3, 5],
+  THUNDER_RANGE: 155,
+  THUNDER_PERFECT_BOLT: 1.4, // 雷神球：完美接球追加一次雷击的倍率
 
-  // ---------- 板子强化（第二条投资线，不占球位） ----------
-  PADDLE_UPGRADES: {
-    wide:    { name: '加宽板', emoji: '🛡️', color: '#5eb0ff', desc: (t) => `板子宽度 +${15 * t}%` },
-    magnet:  { name: '磁力场', emoji: '🧲', color: '#c47bff', desc: (t) => `接球判定范围 +${8 * t}px` },
-    charger: { name: '蓄能核心', emoji: '🔋', color: '#ffd23c', desc: (t) => `每次接球额外 +${t} 层蓄能` },
-    alchemy: { name: '炼金板', emoji: '💰', color: '#57e88c', desc: (t) => `每次接球 +${t} 金币` },
-  },
-  UP_MAX_TIER: 3,
-  UP_PRICES: [0, 6, 12, 20],
-  UP_WIDE_PCT: 0.15,
-  UP_MAGNET_PX: 8,
-  TIER_NAMES: ['', 'Ⅰ', 'Ⅱ', 'Ⅲ'],
+  ICE_SLOW: 0.38,
+  ICE_SLOW_BOSS: 0.68,
+  ICE_DUR: [1.4, 2.0, 2.6],
+  ICE_SPLASH_RADIUS: [34, 58, 78],  // 减速会波及周围，一级也不至于毫无存在感
+  ICE_FREEZE_HITS: 4,       // 永冻球：累计命中数触发整排冻结
+  ICE_FREEZE_DUR: 1.8,
 
-  // ---------- 镜像商店（公平性地基：双方同牌） ----------
-  SHOP_SIZE: 3,
-  REROLL_COST: 2,             // 自费刷新会打破镜像 = 花钱买变数
-  BALL_CARD_PCT: 70,
-  BALL_PRICES: [0, 3, 7, 13, 22],   // 按球等级定价
-  rarityWeights: (w) => ([
-    { key: 'N',   lvl: 1, weight: Math.max(20, 66 - 3.4 * w) },
-    { key: 'R',   lvl: 2, weight: 24 + Math.min(9, w * 0.9) },
-    { key: 'SR',  lvl: 3, weight: 8 + Math.min(22, w * 1.5) },
-    { key: 'SSR', lvl: 4, weight: 2 + Math.min(9, w * 0.6) },
-  ]),
-  RARITY_COLOR: { N: '#5d6b80', R: '#4da3ff', SR: '#b06bff', SSR: '#ffb020' },
-  INTEREST_PER: 10,
-  INTEREST_CAP: 5,
+  PLASMA_PCT: 0.72,
+  PLASMA_RADIUS: 74,
+  PLASMA_CHAINS: 3,
+  STEAM_PCT: 0.6,
+  STEAM_RADIUS: 104,
+  STEAM_SLOW_DUR: 2.4,
+  STEAM_PUSH: 20,           // 击退像素
+  FROST_PCT: 0.5,
+  FROST_CHAINS: 2,
+  FROST_STUN: 0.85,
+  FROST_STUN_BOSS: 0.5,
 
-  // ---------- 连杀 ----------
-  COMBO_WINDOW: 1.2,
+  // ---------- 共同选球（袋随机） ----------
+  DRAFT_SIZE: 3,
+  BAG_PER_TYPE: 2,          // 一袋 = 每种元素 2 张 = 6 张
 
-  // ---------- 敌军与波次 ----------
+  // ---------- 敌军与回合 ----------
   BRICK_COLS: 7,
-  BRICK_H: 24,
+  BRICK_H: 22,
   BRICK_GAP: 5,
   BRICK_MARGIN: 6,
-  BOSS_EVERY: 5,
-  ELITE_HP_MUL: 2.6,
-  BOSS_HP_MUL: 14,
-  ELITE_FROM_WAVE: 3,
-  WAVE_GAP: 5,
-  brickHp:     (w) => 9 * Math.pow(1.22, w - 1),
-  rowsInWave:  (w) => Math.min(8, 2 + Math.ceil(w * 0.8)),
-  rowInterval: (w) => Math.max(2.2, 4.2 - w * 0.12),
-  brickSpeed:  (w) => Math.min(40, 16 + w * 1.3),
-  eliteP:      (w) => Math.min(0.25, 0.12 + w * 0.006),
+  ELITE_HP_MUL: 2.4,
+  BOSS_HP_MUL: 9,
+  MAX_BRICKS: 40,
+  brickHp:      (r) => 10 * Math.pow(1.29, r - 1),
+  rowsInRound:  (r) => Math.min(4, Math.round(0.6 + r * 0.35)),
+  perRow:       (r) => (r <= 3 ? [3, 4] : r <= 7 ? [4, 5] : [4, 6]),
+  // 敌人下压速度按"几个回合能压到危险线"折算，屏幕高矮不影响节奏
+  crossRounds:  (r) => Math.max(1.05, 3.0 - r * 0.21),
+  eliteP:       (r) => (r < 3 ? 0 : Math.min(0.34, 0.06 + r * 0.03)),
+  RAID_UNITS:   (r) => (r < 4 ? 2 : 3),
+  RAID_HP_MUL: 1.5,
 
-  // ---------- 经济 ----------
-  START_COINS: 30,
-  KILL_COIN: { normal: 2, elite: 5, boss: 40 },
-  waveStipend:  (w) => 8 + 3 * w,
-  perfectBonus: (w) => 10 + 2 * w,
-  ballValue: (lvl, tier) => Math.ceil(3 * Math.pow(2, lvl - 1) * (tier === 2 ? 1.1 : 0.55)),
+  // ---------- 战场分区 ----------
+  RIFT_PAD: 8,
+  DANGER_PAD: 32,
+  TOP_BAR: 46,              // 顶部：对手三心 / 战势 / 炮口行
+  BOT_BAR: 68,              // 底部：己方专注条 / 三心 / 炮口行
 
-  // ---------- 城堡 ----------
-  CASTLE_HP: 100,
-  LEAK_DMG: { normal: 5, elite: 10, boss: 30 },
+  // ---------- 敌方渲染简化（只保留能读懂胜负的信息） ----------
+  AI_DETAIL: 0.35,
+
+  // ---------- AI（本版固定难度，避免实验条件漂移） ----------
+  AI: {
+    catch: 0.55,            // 板子接球成功率
+    aimError: 0.85,         // 落点偏差（板半宽的比例），决定 AI 的完美接球率
+    paddleSpeed: 290,
+    evolve: 0.9,            // 有进化机会时执行的概率
+    fusePref: 0.45,         // 进化时倾向融合而非纯系的概率
+    greedy: 0.65,           // 选球时按最优解执行的概率，其余随机
+  },
 };
 
+// ---------- 派生工具 ----------
 CFG.fusionOf = (a, b) => CFG.FUSIONS[[a, b].sort().join('+')] || null;
+CFG.isBase = (type) => !!CFG.BALL_TYPES[type].base;
+CFG.isCapstone = (core) => !!core && (!CFG.isBase(core.type) || core.lvl >= 3);
+
+CFG.coreName = (core) => {
+  const t = CFG.BALL_TYPES[core.type];
+  return t.names[Math.min(core.lvl, t.names.length) - 1] || t.names[0];
+};
+CFG.coreDesc = (core) => {
+  const t = CFG.BALL_TYPES[core.type];
+  return t.descs[Math.min(core.lvl, t.descs.length) - 1] || t.descs[0];
+};
+CFG.coreLabel = (core) => ['Ⅰ', 'Ⅱ', 'Ⅲ'][core.lvl - 1] || '';
+
+// 每颗弹珠的基础伤害
+CFG.coreDmg = (core) => {
+  const t = CFG.BALL_TYPES[core.type];
+  if (t.base) return CFG.BASE_DMG[core.type] * CFG.LVL_MUL[core.lvl - 1];
+  const [a, b] = t.from;
+  return ((CFG.BASE_DMG[a] + CFG.BASE_DMG[b]) / 2) * CFG.FUSION_MUL;
+};
+CFG.coreShots = (core) => (CFG.isCapstone(core) ? CFG.CAPSTONE_PROJECTILES : 1);
+CFG.coreRadius = (core) =>
+  (CFG.isBase(core.type) ? CFG.BALL_R[core.lvl - 1] : CFG.BALL_R_FUSION);

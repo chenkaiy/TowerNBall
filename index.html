@@ -8,77 +8,53 @@
 <meta name="theme-color" content="#0d1220">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<title>球球守塔 · 段位对战 TowerNBall</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏯</text></svg>">
-<link rel="stylesheet" href="css/style.css?v=6">
+<title>球球守塔 V2 · 发射阵列 TowerNBall</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>">
+<link rel="stylesheet" href="css/style.css?v=11">
 </head>
 <body>
 <div id="app">
   <header id="hud">
-    <div class="hud-item rank" id="hud-rank">🥉青铜★</div>
-    <div class="hud-item mine" id="hud-hp">❤️ 100</div>
-    <div class="hud-item" id="hud-coins">💰 30</div>
-    <div class="hud-item" id="hud-wave">🏆0</div>
-    <div class="hud-item enemy" id="hud-ehp">🤖 100</div>
+    <span class="hud-item" id="hud-round">准备开始</span>
+    <span class="hud-item phase" id="hud-phase"></span>
+    <span class="hud-item" id="hud-best">🏆 0</span>
   </header>
 
-  <div id="arena-wrap"><canvas id="arena"></canvas></div>
+  <div id="arena-wrap">
+    <canvas id="arena"></canvas>
 
-  <div id="shop-head">
-    <span id="mirror-tag">🤝 与对手同牌</span>
-    <button id="codex-btn">✨ 融合表</button>
+    <!-- 准备阶段面板：三选一 / 替换 / 进化，都只需要单击 -->
+    <div id="sheet" hidden>
+      <div id="sheet-title">选择新球</div>
+      <div id="sheet-cards"></div>
+      <div id="sheet-hint" hidden></div>
+    </div>
   </div>
-
-  <div id="shop">
-    <div id="shop-cards"></div>
-    <button id="reroll-btn"><span class="mini-title">🔄</span><span class="mini-sub">💰2 刷新</span></button>
-    <button id="speed-btn" disabled><span class="mini-title" id="speed-label">⏩x1</span><span class="mini-sub">加速</span></button>
-  </div>
-
-  <div id="slots"></div>
-
-  <div id="info-bar">
-    <span id="info-text">滑动板子瞄准弱弹 · 商店卡可直接点到已有球上合成</span>
-    <button id="sell-btn" hidden>出售 💰0</button>
-  </div>
-
-  <div id="sell-zone" hidden>🗑️ 拖到这里出售</div>
 </div>
 
 <div id="toasts"></div>
 
 <div id="start" class="overlay">
   <div class="panel">
-    <div class="panel-emoji">🏯⚔️🤖</div>
-    <h2>球球守塔 · 段位对战</h2>
+    <div class="panel-emoji">🎯⚔️🤖</div>
+    <h2>球球守塔 · 发射阵列</h2>
     <p class="rules">
-      🎮 滑动板子瞄准，板子会自动打出弱弹<br>
-      🛒 商店买球；<b>满 4 格时把卡点到已有球上就能合成</b><br>
-      ✨ 同元素同级升级，<b>异元素同级融合出新球</b><br>
-      ⚡ 接到自己的球会加蓄能（板心接双倍）<br>
-      🏆 先打崩对手城堡就赢，胜负影响段位
+      🔘 四个<b>炮口</b>装什么球，战场上就发射什么弹珠<br>
+      🃏 每回合双方看到<b>同样的三张球牌</b>，各选一张<br>
+      ⬆️ 两个相同的一级球<b>自动升到二阶</b><br>
+      ✨ 两个二阶球可<b>纯系进化</b>或<b>融合终极</b><br>
+      🏓 战斗时只做一件事：滑动板子接球，攒<b>专注</b><br>
+      ⚔️ 清怪填满<b>战势槽</b>，就会给对手投放突袭部队<br>
+      💔 谁先被突破三次谁输
     </p>
-    <div class="panel-btns">
-      <button id="rules-btn" class="ghost-btn">看融合表</button>
-      <button id="start-btn" class="primary-btn" type="button" disabled>加 载 中 …</button>
-    </div>
-  </div>
-</div>
-
-<div id="codex" class="overlay" hidden>
-  <div class="panel wide">
-    <div class="panel-emoji">✨</div>
-    <h2>融合配方</h2>
-    <p class="tip">两球<b>等级相同</b>才能合：同元素→升级，异元素→融合</p>
-    <div id="codex-list"></div>
-    <button id="codex-close" class="primary-btn">知道了</button>
+    <button id="start-btn" class="primary-btn" type="button" disabled>加 载 中 …</button>
   </div>
 </div>
 
 <div id="gameover" class="overlay" hidden>
   <div class="panel">
-    <div class="panel-emoji" id="over-emoji">🏯💥😭</div>
-    <h2 id="over-title">城堡沦陷了…</h2>
+    <div class="panel-emoji" id="over-emoji">💔💥😭</div>
+    <h2 id="over-title">三颗心都碎了…</h2>
     <p id="over-stats"></p>
     <button id="restart-btn" class="primary-btn">再 来 一 局</button>
   </div>
@@ -93,7 +69,7 @@
 <script>
 // 按顺序加载脚本。本地调试时带时间戳，彻底避免改完代码却跑着旧缓存的问题。
 (function () {
-  var BUILD = '9';
+  var BUILD = '11';
   var local = location.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
   var v = local ? Date.now() : BUILD;
   var files = ['js/config.js', 'js/audio.js', 'js/game.js', 'js/render.js', 'js/ui.js', 'js/main.js'];
