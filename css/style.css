@@ -61,7 +61,7 @@ body { display: flex; justify-content: center; }
   position: absolute;
   left: 8px;
   right: 8px;
-  bottom: 78px;
+  bottom: 68px;
   z-index: 20;
   padding: 10px 10px 11px;
   background: rgba(13, 18, 34, .95);
@@ -81,7 +81,7 @@ body { display: flex; justify-content: center; }
   color: #ffd23c;
   margin-bottom: 9px;
 }
-#sheet-cards { display: flex; gap: 7px; }
+#sheet-cards { display: flex; flex-wrap: wrap; gap: 7px; justify-content: center; }
 #sheet-cards:empty { display: none; }
 #sheet-hint {
   margin-top: 8px;
@@ -116,7 +116,7 @@ body { display: flex; justify-content: center; }
 .pick-card.el-steam   { --ec: #9fe8ff; }
 .pick-card.el-frost   { --ec: #7ecbff; }
 .pick-card.evo { box-shadow: 0 0 14px color-mix(in srgb, var(--ec) 45%, transparent); }
-.pick-card.skip { --ec: #3a4560; opacity: .8; }
+.pick-card.skip { --ec: #3a4560; opacity: .8; flex: 1 1 100%; min-height: 42px; flex-direction: row; gap: 8px; }
 .pick-card.locked { opacity: .4; cursor: default; }
 
 .pc-emoji { font-size: 24px; line-height: 1.1; }

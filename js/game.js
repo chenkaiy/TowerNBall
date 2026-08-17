@@ -1,26 +1,57 @@
 // ============================================================
-//  TowerNBall V2 核心逻辑
-//  PREPARE（选球构筑，战斗完全暂停） → COMBAT（只操作板子） → RESOLVE（攻势结算）
-//  四炮口 cores / 每轮发射回收 projectiles / 全局专注 / 三颗心 / 战势槽
+//  TowerNBall V3 核心逻辑
+//  PREPARE → AIM → LAUNCH → EXECUTE → RECALL → RESOLVE
 // ============================================================
 
-const rand = (a, b) => a + Math.random() * (b - a);
+function mulberry32(a) {
+  return function () {
+    let t = a += 0x6D2B79F5;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+let _rng = Math.random;
+const rng = () => _rng();
+const rand = (a, b) => a + rng() * (b - a);
 const randInt = (a, b) => Math.floor(rand(a, b + 1));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const pick = (arr) => arr[Math.floor(rng() * arr.length)];
 const vibe = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} };
 let _uid = 1;
 const uid = () => _uid++;
 
 function shuffle(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
 }
 
-// ---------- 埋点：本地记录，window.exportTelemetry() 导出 ----------
+function seedRng() {
+  let seed = null;
+  try {
+    const m = /(?:\?|&)seed=(\d+)/.exec(location.search || '');
+    if (m) seed = (+m[1]) >>> 0;
+  } catch (e) {}
+  _rng = seed != null ? mulberry32(seed) : Math.random;
+  return seed;
+}
+
+function emptyStats() {
+  return {
+    threatRemoved: 0,
+    breach: false,
+    raidCleared: false,
+    boardCleared: false,
+    naturalReturns: 0,
+    forcedReturns: 0,
+    emitted: 0,
+  };
+}
+
 const Tele = {
   events: [],
   log(ev, data) {
@@ -36,23 +67,23 @@ function makeSide(key) {
   return {
     key,
     isAI: key === 'e',
-    sign: key === 'p' ? 1 : -1,        // +1 = 己方在下半场
+    sign: key === 'p' ? 1 : -1,
     cores: Array(CFG.CORES).fill(null),
     projectiles: [],
+    volleyQueue: [],
+    volleyDone: false,
+    aimAngle: 0,
+    aimConfirmed: false,
     bricks: [],
-    paddle: { x: 0, tx: 0, flash: 0 },
-    focus: 0,
     hearts: CFG.HEARTS,
-    invulnUntil: -99,
-    meter: 0,
-    raidWarnT: 0,
+    forgeEnergy: 0,
     pendingRaid: 0,
-    raidAlive: 0,
-    perfectStreak: 0,
-    catches: 0, perfects: 0, kills: 0,
-    firstTier2: 0, firstCapstone: 0,
-    aiCatchRoll: true,
-    yMin: 0, yMax: 0, dangerY: 0, paddleY: 0,
+    activeRaidCount: 0,
+    roundStats: emptyStats(),
+    firstTier2: 0,
+    firstCapstone: 0,
+    kills: 0,
+    yMin: 0, yMax: 0, dangerY: 0, launcherY: 0, returnY: 0,
   };
 }
 
@@ -62,35 +93,43 @@ const Game = {
   H: 620,
   keys: { left: false, right: false },
   hooks: {},
+  seed: null,
 
   // ==================== 初始化 ====================
   reset() {
     let best = 0;
     try { best = +(localStorage.getItem('tnb_best_round') || 0); } catch (e) {}
     Tele.reset();
+    this.seed = seedRng();
     this.state = {
-      phase: 'menu',            // menu | prepare | combat | resolve | over
+      phase: 'menu',
       result: null,
       round: 0,
       sudden: false,
       prepareT: 0,
-      combatT: 0,
-      resolveT: 0,
+      aimT: 0,
       launchT: 0,
-      spawnLeft: 0, spawnTimer: 0, spawnInterval: 0,
+      executeT: 0,
+      recallT: 0,
+      resolveT: 0,
+      momentum: 0,
+      momentumShown: 0,
       draft: null,
       bag: [],
       dryStreak: 0,
+      initialDraftsLeft: CFG.INITIAL_DRAFTS,
+      pFirstType: null,
       p: makeSide('p'),
       e: makeSide('e'),
-      texts: [], parts: [], bolts: [], rings: [], comets: [], flyers: [],
+      texts: [], parts: [], bolts: [], rings: [], comets: [], flyers: [], beams: [],
+      resolve: null,
       shake: 0,
       hitstop: 0,
       time: 0,
       best,
+      seed: this.seed,
     };
     this.layout();
-    for (const side of this.sides()) side.paddle.x = side.paddle.tx = this.W / 2;
   },
 
   sides() { return [this.state.p, this.state.e]; },
@@ -105,11 +144,14 @@ const Game = {
     p.yMin = mid + CFG.RIFT_PAD;
     p.yMax = this.H - CFG.BOT_BAR;
     p.dangerY = p.yMax - CFG.DANGER_PAD;
-    p.paddleY = p.yMax - CFG.PADDLE_OFF;
+    p.launcherY = p.yMax - 12;
+    p.returnY = p.yMax - 2;
     e.yMin = CFG.TOP_BAR;
     e.yMax = mid - CFG.RIFT_PAD;
     e.dangerY = e.yMin + CFG.DANGER_PAD;
-    e.paddleY = e.yMin + CFG.PADDLE_OFF;
+    e.launcherY = e.yMin + 12;
+    e.returnY = e.yMin + 2;
+    for (const side of this.sides()) this.syncBrickGeom(side, true);
   },
 
   resize(W, H) {
@@ -118,8 +160,6 @@ const Game = {
       const rx = W / this.W, ry = H / this.H;
       for (const side of this.sides()) {
         for (const b of side.projectiles) { b.x *= rx; b.y *= ry; }
-        for (const k of side.bricks) { k.x *= rx; k.y *= ry; k.w *= rx; }
-        side.paddle.x *= rx; side.paddle.tx *= rx;
       }
     }
     if (W > 0) this.W = W;
@@ -128,31 +168,82 @@ const Game = {
   },
 
   brickW() {
-    return (this.W - 2 * CFG.BRICK_MARGIN - (CFG.BRICK_COLS - 1) * CFG.BRICK_GAP) / CFG.BRICK_COLS;
+    return (this.W - 2 * CFG.BRICK_MARGIN - (CFG.BOARD_COLS - 1) * CFG.BRICK_GAP) / CFG.BOARD_COLS;
   },
-  paddleW() { return CFG.PADDLE_W; },
+
+  brickStepY(side) {
+    const usable = side.yMax - side.yMin - CFG.DANGER_PAD;
+    return usable / CFG.BOARD_ROWS;
+  },
+
+  brickGeom(side, b) {
+    const bw = this.brickW();
+    const step = this.brickStepY(side);
+    const cols = b.tier === 'boss' ? 2 : 1;
+    const w = cols * bw + (cols - 1) * CFG.BRICK_GAP;
+    const h = b.tier === 'boss'
+      ? Math.min(step * 1.7 - 2, CFG.BRICK_H * 2 + 4)
+      : Math.min(CFG.BRICK_H, step - 3);
+    const x = CFG.BRICK_MARGIN + b.col * (bw + CFG.BRICK_GAP);
+    const vr = b.visualRow != null ? b.visualRow : b.row;
+    const y = side.sign > 0
+      ? side.yMin + vr * step
+      : side.yMax - (vr + 1) * step;
+    return { x, y, w, h };
+  },
+
+  syncBrickGeom(side, snap) {
+    for (const b of side.bricks) {
+      if (snap) b.visualRow = b.row;
+      const g = this.brickGeom(side, b);
+      b.x = g.x; b.y = g.y; b.w = g.w; b.h = g.h;
+    }
+  },
 
   ballSpeed(side) {
     const h = side.yMax - side.yMin;
     return clamp(h / CFG.BALL_CROSS, CFG.BALL_SPEED_MIN, CFG.BALL_SPEED_MAX);
   },
 
-  // 炮口在战场下沿（AI 在上沿），弹珠从这里发射、回合结束吸回这里
   cannonPos(side, i) {
     const pad = 34;
     const step = (this.W - pad * 2) / (CFG.CORES - 1);
     return {
       x: pad + step * i,
-      y: side.key === 'p' ? this.H - CFG.BOT_BAR + 42 : CFG.TOP_BAR - 18,
+      y: side.key === 'p' ? this.H - CFG.BOT_BAR + 36 : CFG.TOP_BAR - 18,
     };
   },
-  cannonR(side) { return side.isAI ? 13 : 17; },
+  cannonR(side) { return side.isAI ? 13 : 16; },
+
+  launcherPos(side) {
+    return { x: this.W / 2, y: side.launcherY };
+  },
+
+  coreById(side, id) {
+    return side.cores.find((c) => c && c.id === id) || null;
+  },
+
+  occupied(side, col, row, skip) {
+    return side.bricks.some((b) => {
+      if (b === skip || b.hp <= 0 || b.willBreach) return false;
+      const cols = b.tier === 'boss' ? 2 : 1;
+      return col >= b.col && col < b.col + cols && b.row === row;
+    });
+  },
+
+  willLeakNext(side, b) {
+    if (b.freezeTurns > 0) return false;
+    const adv = this.state.sudden ? 2 : 1;
+    return b.row - (b.pushSteps || 0) + adv >= CFG.DANGER_ROW;
+  },
 
   // ==================== 对局流程 ====================
   startMatch() {
     const s = this.state;
     if (s.phase !== 'menu') return false;
-    Tele.log('match_start', {});
+    Tele.log('match_start', { seed: this.seed });
+    s.initialDraftsLeft = CFG.INITIAL_DRAFTS;
+    s.pFirstType = null;
     this.beginPrepare(1);
     return true;
   },
@@ -163,29 +254,38 @@ const Game = {
     s.phase = 'prepare';
     s.prepareT = CFG.PREPARE_TIME;
     s.sudden = round > CFG.ROUND_LIMIT;
+    s.resolve = null;
 
     for (const side of this.sides()) {
       side.projectiles.length = 0;
-      side.raidAlive = side.bricks.filter((b) => b.isRaid).length;
+      side.volleyQueue.length = 0;
+      side.volleyDone = false;
+      side.aimConfirmed = false;
+      side.roundStats = emptyStats();
+      side.activeRaidCount = side.bricks.filter((b) => b.isRaid).length;
+      this.syncBrickGeom(side, true);
     }
 
-    // 骤死阶段不再发牌，直接开打
+    if (round === 1) this.spawnWave(1);
+
     if (s.sudden) {
       s.draft = null;
       Tele.log('round_start', { sudden: true });
       this.hooks.roundStart && this.hooks.roundStart(round, false, true);
-      this.beginCombat();
+      this.beginAim();
       return;
     }
 
     this.rollDraft();
-    Tele.log('round_start', { boss: CFG.BOSS_ROUNDS.includes(round) });
+    Tele.log('round_start', {
+      boss: CFG.BOSS_ROUNDS.includes(round),
+      initial: s.initialDraftsLeft,
+    });
     Tele.log('draft_shown', { cards: s.draft.cards.slice() });
     this.hooks.roundStart && this.hooks.roundStart(round, CFG.BOSS_ROUNDS.includes(round), false);
     this.hooks.draftReady && this.hooks.draftReady(s.draft);
   },
 
-  // ---------- 袋随机：一袋每种元素各 2 张，抽空重装，双方同一结果 ----------
   refillBag() {
     const bag = [];
     for (const t of CFG.BASE) for (let i = 0; i < CFG.BAG_PER_TYPE; i++) bag.push(t);
@@ -203,35 +303,33 @@ const Game = {
     const cards = [];
     for (let i = 0; i < CFG.DRAFT_SIZE; i++) cards.push(this.drawFromBag());
 
-    // 只有"基础一级球"才是能靠抽牌推进的材料，终极球不参与保底
     const own1 = s.p.cores.filter((c) => c && c.lvl === 1 && CFG.isBase(c.type));
     const canUpgrade = () => own1.some((c) => cards.includes(c.type));
     const force = (type) => { cards[randInt(0, cards.length - 1)] = type; };
 
-    // 教学局半脚本：第 2 轮一定能升二阶，第 3 轮一定见到新元素
+    if (s.round === 1 && s.initialDraftsLeft === 1 && s.pFirstType) {
+      if (!cards.includes(s.pFirstType)) force(s.pFirstType);
+    }
     if (s.round === 2 && own1.length && !canUpgrade()) force(own1[0].type);
     if (s.round === 3) {
       const ownTypes = new Set(s.p.cores.filter(Boolean).map((c) => c.type));
       const fresh = CFG.BASE.filter((t) => !ownTypes.has(t));
       if (fresh.length && cards.every((t) => ownTypes.has(t))) force(pick(fresh));
     }
-
-    // 保底一：满炮口且没有任何一张能合成，等于这轮无解
     if (this.firstEmpty(s.p) < 0 && own1.length && !canUpgrade()) force(pick(own1).type);
 
-    // 保底二：连续两轮抽不到能升级的元素，第三轮强制给
     const dry = own1.length > 0 && !canUpgrade();
     if (dry && s.dryStreak >= 1) { force(pick(own1).type); s.dryStreak = 0; }
     else s.dryStreak = dry ? s.dryStreak + 1 : 0;
 
     s.draft = {
       cards,
-      stage: 'choose',      // choose | replace | reveal | evolve | ready
+      stage: 'choose',
       t: 0,
       pick: -1,
       pendingType: null,
       replaceTargets: [],
-      aiPick: this.aiPickDraft(s.e, cards),   // AI 的决定在发牌时就已确定
+      aiPick: this.aiPickDraft(s.e, cards),
       aiRevealed: false,
       aiResult: null,
       options: [],
@@ -239,7 +337,6 @@ const Game = {
     };
   },
 
-  // ---------- 玩家选球 ----------
   chooseDraft(i) {
     const s = this.state;
     const d = s.draft;
@@ -248,6 +345,7 @@ const Game = {
     if (!type) return null;
 
     d.pick = i;
+    if (s.round === 1 && !s.pFirstType) s.pFirstType = type;
     Tele.log('draft_pick', { type, ms: Math.round((s.time - d.shownAt) * 1000) });
 
     const res = this.acquireLevelOne(s.p, type);
@@ -282,7 +380,16 @@ const Game = {
     return { act: 'replace', slot, type };
   },
 
-  // 一级球入炮口：同类一级自动升二阶 → 空炮口 → 否则要求替换
+  cancelReplace() {
+    const s = this.state;
+    const d = s.draft;
+    if (!d || d.stage !== 'replace') return;
+    Tele.log('draft_cancel_replace', { type: d.pendingType });
+    d.pendingType = null;
+    d.stage = 'reveal';
+    d.t = CFG.REVEAL_DELAY;
+  },
+
   acquireLevelOne(side, type) {
     const g = side.cores;
     const same = g.findIndex((c) => c && c.type === type && c.lvl === 1);
@@ -300,7 +407,6 @@ const Game = {
       Tele.log('core_place', { side: side.key, slot: empty, type });
       return { act: 'place', slot: empty, type, lvl: 1 };
     }
-    // 终极球不参与普通替换
     const targets = [];
     g.forEach((c, i) => { if (c && !CFG.isCapstone(c)) targets.push(i); });
     return { needReplace: true, targets };
@@ -308,7 +414,6 @@ const Game = {
 
   firstEmpty(side) { return side.cores.findIndex((c) => !c); },
 
-  // ---------- 进化：两个二阶 → 纯系三级 / 融合终极 ----------
   evolutionOptions(side) {
     const g = side.cores;
     const out = [];
@@ -342,7 +447,6 @@ const Game = {
     side.cores[i] = core;
     side.cores[j] = null;
     this.compactCores(side);
-    // 两个炮口的能量飞向结果炮口，让"融合"这件事被看见
     const dest = this.cannonPos(side, side.cores.indexOf(core));
     for (const from of src) {
       this.state.flyers.push({
@@ -367,7 +471,6 @@ const Game = {
     });
   },
 
-  // 位置没有策略价值，就不让玩家整理 —— 自动紧凑排列
   compactCores(side) {
     const list = side.cores.filter(Boolean);
     for (let i = 0; i < CFG.CORES; i++) side.cores[i] = list[i] || null;
@@ -393,7 +496,6 @@ const Game = {
     d.t = 0.2;
   },
 
-  // ---------- 揭示 AI 的选择 ----------
   revealAI() {
     const s = this.state, d = s.draft;
     const e = s.e;
@@ -407,13 +509,12 @@ const Game = {
     d.aiResult = { type, ...res };
     d.aiRevealed = true;
 
-    // AI 也做进化决策
     const opts = this.evolutionOptions(e);
-    if (opts.length && Math.random() < CFG.AI.evolve) {
+    if (opts.length && rng() < CFG.AI.evolve) {
       const fuse = opts.filter((o) => o.kind === 'fuse');
       const pure = opts.filter((o) => o.kind === 'pure');
       let choice;
-      if (fuse.length && pure.length) choice = Math.random() < CFG.AI.fusePref ? pick(fuse) : pick(pure);
+      if (fuse.length && pure.length) choice = rng() < CFG.AI.fusePref ? pick(fuse) : pick(pure);
       else choice = pick(opts);
       const ev = this.applyEvolution(e, choice);
       d.aiResult.evolved = ev;
@@ -425,19 +526,29 @@ const Game = {
   aiPickDraft(side, cards) {
     let bestI = 0, bestScore = -1e9;
     const empty = this.firstEmpty(side) >= 0;
+    const dense = this.boardDensity(side);
+    const leaky = side.bricks.some((b) => this.willLeakNext(side, b));
     cards.forEach((type, i) => {
       let sc = rand(0, 1.6);
       const same1 = side.cores.some((c) => c && c.type === type && c.lvl === 1);
       const same2 = side.cores.filter((c) => c && c.type === type && c.lvl === 2).length;
-      if (same1) sc += 10;                                  // 立刻升二阶
+      if (same1) sc += 10;
       else if (empty) sc += 4;
-      else sc -= 6;                                         // 得挤掉已有球
-      if (same2) sc += 1.5;                                 // 铺向纯系三级
+      else sc -= 6;
+      if (same2) sc += 1.5;
       const others = side.cores.filter((c) => c && c.lvl === 2 && c.type !== type).length;
-      if (others) sc += 1.2;                                // 铺向融合
+      if (others) sc += 1.2;
+      if (type === 'fire' && dense > 0.45) sc += 1.4;
+      if (type === 'thunder' && dense < 0.3) sc += 1.1;
+      if (type === 'ice' && leaky) sc += 1.6;
       if (sc > bestScore) { bestScore = sc; bestI = i; }
     });
-    return Math.random() < CFG.AI.greedy ? bestI : randInt(0, cards.length - 1);
+    return rng() < CFG.AI.greedy ? bestI : randInt(0, cards.length - 1);
+  },
+
+  boardDensity(side) {
+    const cells = CFG.BOARD_COLS * 3;
+    return Math.min(1, side.bricks.length / Math.max(1, cells));
   },
 
   aiReplaceSlot(side) {
@@ -450,63 +561,493 @@ const Game = {
     return worst;
   },
 
-  // ---------- 进入战斗 ----------
-  beginCombat() {
+  finishPrepare() {
     const s = this.state;
-    s.phase = 'combat';
-    s.combatT = CFG.COMBAT_TIME;
-    s.launchT = CFG.LAUNCH_FLASH;
-    s.draft = null;
-
-    const rows = CFG.rowsInRound(Math.min(s.round, CFG.ROUND_LIMIT + 4));
-    s.spawnLeft = rows;
-    s.spawnTimer = 0.5;
-    s.spawnInterval = CFG.COMBAT_TIME / (rows + 0.8);
-
-    for (const side of this.sides()) {
-      this.launchProjectiles(side);
-      if (side.pendingRaid > 0) {
-        this.spawnRaid(side, side.pendingRaid);
-        side.pendingRaid = 0;
-      }
+    if (s.initialDraftsLeft > 0) s.initialDraftsLeft--;
+    if (s.initialDraftsLeft > 0) {
+      this.rollDraft();
+      Tele.log('draft_shown', { cards: s.draft.cards.slice(), initial: s.initialDraftsLeft });
+      this.hooks.draftReady && this.hooks.draftReady(s.draft);
+      return;
     }
-    if (CFG.BOSS_ROUNDS.includes(s.round)) {
-      for (const side of this.sides()) this.spawnBoss(side);
-      Sfx.boss();
-      this.hooks.boss && this.hooks.boss();
-    }
-    Tele.log('combat_start', { cores: s.p.cores.map((c) => (c ? c.type + c.lvl : '-')) });
-    Sfx.launch();
-    this.hooks.combatStart && this.hooks.combatStart();
+    this.beginAim();
   },
 
-  launchProjectiles(side) {
-    side.projectiles.length = 0;
-    const speed = this.ballSpeed(side);
-    side.cores.forEach((core, i) => {
-      if (!core) return;
-      const n = CFG.coreShots(core);
-      const pos = this.cannonPos(side, i);
-      for (let k = 0; k < n; k++) {
-        const spread = n > 1 ? (k - (n - 1) / 2) * CFG.SATELLITE_SPREAD : 0;
-        const a = spread + rand(-0.12, 0.12);
-        side.projectiles.push({
-          id: uid(), coreId: core.id, slot: i, sat: k,
-          type: core.type, lvl: core.lvl,
-          x: pos.x, y: pos.y,
-          vx: Math.sin(a) * speed,
-          vy: -side.sign * Math.cos(a) * speed,
-          speed,
-          r: CFG.coreRadius(core),
-          baseDmg: CFG.coreDmg(core),
-          trail: [], immune: {}, tt: 0,
-          padCd: 0, boost: 0, spin: rand(0, 6.2),
-          novaCount: 0, freezeCount: 0,
-          born: 0, docking: false,
-          aiRolled: false, aiCatch: true,
-        });
-      }
+  // ==================== AIM ====================
+  beginAim() {
+    const s = this.state;
+    s.phase = 'aim';
+    s.aimT = CFG.AIM_TIME;
+    s.draft = null;
+    s.p.aimConfirmed = false;
+    s.e.aimConfirmed = false;
+    Tele.log('aim_start', { angle: +s.p.aimAngle.toFixed(3) });
+    this.hooks.aimStart && this.hooks.aimStart();
+  },
+
+  setAimFromPointer(x, y) {
+    const s = this.state;
+    if (!s || s.phase !== 'aim') return;
+    const o = this.launcherPos(s.p);
+    const angle = Math.atan2(x - o.x, o.y - y);
+    this.setAimAngle(clamp(angle, -CFG.AIM_MAX, CFG.AIM_MAX));
+  },
+
+  setAimAngle(a) {
+    const s = this.state;
+    if (!s || s.phase !== 'aim') return;
+    s.p.aimAngle = clamp(a, -CFG.AIM_MAX, CFG.AIM_MAX);
+  },
+
+  nudgeAim(dir) {
+    this.setAimAngle(this.state.p.aimAngle + dir * 0.05);
+  },
+
+  confirmAim() {
+    const s = this.state;
+    if (!s || s.phase !== 'aim' || s.p.aimConfirmed) return;
+    s.p.aimConfirmed = true;
+    this.chooseAIAim(s.e);
+    s.e.aimConfirmed = true;
+    Tele.log('aim_confirm', {
+      playerAngle: +s.p.aimAngle.toFixed(3),
+      aiAngle: +s.e.aimAngle.toFixed(3),
     });
+    Sfx.aim();
+    this.beginLaunch();
+  },
+
+  chooseAIAim(side) {
+    const origin = this.launcherPos(side);
+    let best = null, bestScore = -1e9;
+    for (const b of side.bricks) {
+      if (b.hp <= 0) continue;
+      const nearby = side.bricks.filter((o) =>
+        o !== b && o.hp > 0 && Math.abs(o.col - b.col) <= 1 && Math.abs(o.row - b.row) <= 1
+      ).length;
+      const tierW = b.tier === 'boss' ? 8 : b.tier === 'elite' ? 3 : 1;
+      const hpW = 1 - b.hp / Math.max(1, b.maxHp);
+      const sc = b.row * 3 + tierW + nearby * 0.6 + hpW + (b.isRaid ? 0.4 : 0);
+      if (sc > bestScore) { bestScore = sc; best = b; }
+    }
+    let angle = 0;
+    if (best) {
+      const cx = best.x + best.w / 2;
+      const cy = best.y + best.h / 2;
+      angle = Math.atan2(cx - origin.x, -side.sign * (cy - origin.y));
+    }
+    angle += rand(-CFG.AI_AIM_ERROR, CFG.AI_AIM_ERROR);
+    side.aimAngle = clamp(angle, -CFG.AIM_MAX, CFG.AIM_MAX);
+  },
+
+  aimPreview(side) {
+    const o = this.launcherPos(side);
+    const r = 7;
+    let x = o.x;
+    let y = o.y - side.sign * 10;
+    let vx = Math.sin(side.aimAngle);
+    let vy = -side.sign * Math.cos(side.aimAngle);
+    const pts = [{ x: o.x, y: o.y }, { x, y }];
+    let bounces = 0;
+    const step = 5;
+    for (let i = 0; i < 280; i++) {
+      x += vx * step;
+      y += vy * step;
+      if (x < r) { x = r; vx = Math.abs(vx); bounces++; pts.push({ x, y }); }
+      else if (x > this.W - r) { x = this.W - r; vx = -Math.abs(vx); bounces++; pts.push({ x, y }); }
+      if (side.sign > 0) {
+        if (y < side.yMin + r) { y = side.yMin + r; vy = Math.abs(vy); bounces++; pts.push({ x, y }); }
+      } else if (y > side.yMax - r) {
+        y = side.yMax - r; vy = -Math.abs(vy); bounces++; pts.push({ x, y });
+      }
+      if (i > 6 && vy * side.sign > 0) { pts.push({ x, y }); break; }
+      if (bounces > CFG.AIM_PREVIEW_BOUNCES) break;
+      for (const k of side.bricks) {
+        if (k.hp <= 0) continue;
+        const pad = CFG.HIT_PAD;
+        if (x >= k.x - pad && x <= k.x + k.w + pad && y >= k.y - pad && y <= k.y + k.h + pad) {
+          pts.push({ x, y });
+          return pts;
+        }
+      }
+    }
+    pts.push({ x, y });
+    return pts;
+  },
+
+  // ==================== LAUNCH ====================
+  beginLaunch() {
+    const s = this.state;
+    s.phase = 'launch';
+    s.launchT = 0;
+    for (const side of this.sides()) {
+      side.projectiles.length = 0;
+      side.volleyDone = false;
+      this.buildVolleyQueue(side);
+    }
+    Sfx.launch();
+    Tele.log('volley_built', {
+      p: s.p.volleyQueue.length,
+      e: s.e.volleyQueue.length,
+    });
+    this.hooks.launchStart && this.hooks.launchStart();
+  },
+
+  buildVolleyQueue(side) {
+    const cores = [];
+    side.cores.forEach((c, i) => { if (c) cores.push({ c, i, left: CFG.coreShots(c) }); });
+    const queue = [];
+    let emitAt = 0;
+    let spreadIndex = 0;
+    let any = true;
+    while (any) {
+      any = false;
+      for (const b of cores) {
+        if (b.left <= 0) continue;
+        any = true;
+        queue.push({
+          coreId: b.c.id,
+          type: b.c.type,
+          lvl: b.c.lvl,
+          slot: b.i,
+          emitAt,
+          spreadIndex: spreadIndex++,
+        });
+        emitAt += CFG.VOLLEY_INTERVAL;
+        b.left--;
+      }
+    }
+    side.volleyQueue = queue;
+  },
+
+  emitProjectile(side, item) {
+    const core = this.coreById(side, item.coreId);
+    if (!core) return;
+    const origin = this.launcherPos(side);
+    const speed = this.ballSpeed(side);
+    const a = side.aimAngle + CFG.spreadAngle(item.spreadIndex);
+    const from = this.cannonPos(side, item.slot);
+    this.state.beams.push({
+      x0: from.x, y0: from.y, x1: origin.x, y1: origin.y,
+      color: CFG.BALL_TYPES[core.type].color, t: 0, life: 0.18,
+    });
+    side.projectiles.push({
+      id: uid(),
+      coreId: core.id,
+      type: core.type,
+      lvl: core.lvl,
+      x: origin.x,
+      y: origin.y - side.sign * 6,
+      vx: Math.sin(a) * speed,
+      vy: -side.sign * Math.cos(a) * speed,
+      speed,
+      r: CFG.coreRadius(core),
+      baseDmg: CFG.projectileDmg(core),
+      age: 0,
+      bounceCount: 0,
+      active: true,
+      recalling: false,
+      trail: [],
+      immune: {},
+      tt: 0,
+      spin: rand(0, 6.2),
+      scale: 1,
+    });
+    side.roundStats.emitted++;
+    Sfx.shot();
+    Tele.log('projectile_emitted', { side: side.key, type: core.type, lvl: core.lvl });
+  },
+
+  updateLaunch(dt) {
+    const s = this.state;
+    s.launchT += dt;
+    for (const side of this.sides()) {
+      while (side.volleyQueue.length && side.volleyQueue[0].emitAt <= s.launchT) {
+        this.emitProjectile(side, side.volleyQueue.shift());
+      }
+    }
+    this.updateProjectilesAll(dt);
+    if (s.p.volleyQueue.length === 0 && s.e.volleyQueue.length === 0) {
+      this.beginExecute();
+    }
+  },
+
+  // ==================== EXECUTE ====================
+  beginExecute() {
+    const s = this.state;
+    s.phase = 'execute';
+    s.executeT = 0;
+    Tele.log('execute_start', {});
+    this.hooks.executeStart && this.hooks.executeStart();
+  },
+
+  bothVolleyDone() {
+    return this.sides().every((side) => this.activeCount(side) === 0);
+  },
+
+  activeCount(side) {
+    return side.volleyQueue.length + side.projectiles.filter((p) => p.active && !p.recalling).length;
+  },
+
+  markVolleyDone(side) {
+    if (side.volleyDone) return;
+    if (this.activeCount(side) > 0) return;
+    side.volleyDone = true;
+    Tele.log('side_volley_done', { side: side.key, t: +this.state.executeT.toFixed(2) });
+  },
+
+  collectProjectile(side, p, natural) {
+    if (natural) side.roundStats.naturalReturns++;
+    else side.roundStats.forcedReturns++;
+    Tele.log(natural ? 'projectile_returned' : 'projectile_forced_recall', { side: side.key, age: +p.age.toFixed(2) });
+    const i = side.projectiles.indexOf(p);
+    if (i >= 0) side.projectiles.splice(i, 1);
+    this.markVolleyDone(side);
+  },
+
+  // ==================== RECALL ====================
+  beginRecall() {
+    const s = this.state;
+    if (s.phase === 'recall' || s.phase === 'resolve' || s.phase === 'over') return;
+    s.phase = 'recall';
+    s.recallT = CFG.RECALL_TIME;
+    let any = false;
+    for (const side of this.sides()) {
+      for (const p of side.projectiles) {
+        p.recalling = true;
+        p.active = false;
+        any = true;
+      }
+      this.markVolleyDone(side);
+    }
+    Tele.log('execute_end', {
+      duration: +s.executeT.toFixed(2),
+      pNat: s.p.roundStats.naturalReturns,
+      eNat: s.e.roundStats.naturalReturns,
+    });
+    if (any) Sfx.forceRecall();
+    else Sfx.recall();
+    this.hooks.recallStart && this.hooks.recallStart();
+  },
+
+  updateRecall(dt) {
+    const s = this.state;
+    s.recallT -= dt;
+    for (const side of this.sides()) {
+      const o = this.launcherPos(side);
+      for (let i = side.projectiles.length - 1; i >= 0; i--) {
+        const p = side.projectiles[i];
+        p.x += (o.x - p.x) * Math.min(1, dt * 10);
+        p.y += (o.y - p.y) * Math.min(1, dt * 10);
+        p.scale = Math.max(0.05, (p.scale || 1) * (1 - dt * 3.2));
+        p.r = CFG.coreRadius({ type: p.type, lvl: p.lvl }) * p.scale;
+        if (p.scale < 0.12) this.collectProjectile(side, p, false);
+      }
+    }
+    const empty = this.sides().every((side) => side.projectiles.length === 0);
+    if (empty || s.recallT <= 0) {
+      for (const side of this.sides()) side.projectiles.length = 0;
+      this.beginResolve();
+    }
+  },
+
+  // ==================== RESOLVE ====================
+  beginResolve() {
+    const s = this.state;
+    if (s.phase === 'resolve' || s.phase === 'over') return;
+    s.phase = 'resolve';
+
+    for (const side of this.sides()) this.finalizeRoundStats(side);
+
+    const pScore = s.p.roundStats.score;
+    const eScore = s.e.roundStats.score;
+    const diff = pScore - eScore;
+    const rawShift = CFG.momentumShift(diff) * (diff === 0 ? 0 : (diff > 0 ? 1 : -1));
+    const momFrom = s.momentum;
+    let mom = clamp(s.momentum + rawShift, -CFG.MOMENTUM_MAX, CFG.MOMENTUM_MAX);
+
+    if (s.p.roundStats.raidCleared) mom = clamp(mom + CFG.RAID_MOMENTUM_REPAY, -CFG.MOMENTUM_MAX, CFG.MOMENTUM_MAX);
+    if (s.e.roundStats.raidCleared) mom = clamp(mom - CFG.RAID_MOMENTUM_REPAY, -CFG.MOMENTUM_MAX, CFG.MOMENTUM_MAX);
+
+    let raidTo = null;
+    if (mom >= CFG.MOMENTUM_MAX) {
+      if (s.e.pendingRaid === 0 && s.e.activeRaidCount === 0) {
+        s.e.pendingRaid = CFG.RAID_UNITS(s.round);
+        raidTo = 'e';
+      }
+      mom = CFG.MOMENTUM_RESET;
+    } else if (mom <= -CFG.MOMENTUM_MAX) {
+      if (s.p.pendingRaid === 0 && s.p.activeRaidCount === 0) {
+        s.p.pendingRaid = CFG.RAID_UNITS(s.round);
+        raidTo = 'p';
+      }
+      mom = -CFG.MOMENTUM_RESET;
+    }
+
+    const shift = mom - momFrom;
+    s.momentum = mom;
+    Tele.log('round_performance', {
+      pScore: +pScore.toFixed(2), eScore: +eScore.toFixed(2),
+      shift, momFrom, momTo: mom,
+      pAngle: +s.p.aimAngle.toFixed(3), eAngle: +s.e.aimAngle.toFixed(3),
+      pCores: s.p.cores.map((c) => (c ? c.type + c.lvl : '-')),
+      eCores: s.e.cores.map((c) => (c ? c.type + c.lvl : '-')),
+    });
+    Tele.log('momentum_shift', { from: momFrom, to: mom, shift });
+    if (raidTo) Tele.log('raid_scheduled', { to: raidTo, n: raidTo === 'p' ? s.p.pendingRaid : s.e.pendingRaid });
+
+    const pAdv = this.advanceEnemies(s.p);
+    const eAdv = this.advanceEnemies(s.e);
+
+    s.resolve = {
+      step: 'result',
+      t: 0,
+      pScore, eScore, shift, momFrom, momTo: mom,
+      raidTo,
+      pAdv, eAdv,
+      spawned: false,
+      breached: false,
+    };
+    s.resolveT = CFG.RESOLVE_TIME;
+    this.hooks.resolveStart && this.hooks.resolveStart(s.resolve);
+  },
+
+  previewBreach(side) {
+    const sudden = this.state.sudden;
+    let anyBreached = false, bossBreached = false;
+    for (const b of side.bricks) {
+      let row = b.row;
+      if (b.pushSteps > 0) row = Math.max(0, row - b.pushSteps);
+      const adv = (b.freezeTurns > 0) ? 0 : (sudden ? 2 : 1);
+      if (row + adv >= CFG.DANGER_ROW) {
+        anyBreached = true;
+        bossBreached = bossBreached || b.tier === 'boss';
+      }
+    }
+    return { anyBreached, bossBreached };
+  },
+
+  finalizeRoundStats(side) {
+    const st = side.roundStats;
+    const baseLeft = side.bricks.filter((b) => b.hp > 0 && !b.isRaid);
+    st.boardCleared = baseLeft.length === 0;
+    if (st.boardCleared) st.threatRemoved += CFG.CLEAR_BONUS;
+    if (side.activeRaidCount > 0 && !side.bricks.some((b) => b.isRaid && b.hp > 0)) {
+      st.raidCleared = true;
+      Tele.log('raid_cleared', { side: side.key });
+      this.hooks.raidCleared && this.hooks.raidCleared(side.key);
+    }
+    const br = this.previewBreach(side);
+    st.breach = br.anyBreached;
+    st.score = st.threatRemoved - (br.anyBreached ? CFG.BREACH_PENALTY : 0);
+  },
+
+  advanceEnemies(side) {
+    let bossBreached = false, anyBreached = false;
+    const sudden = this.state.sudden;
+    for (const b of side.bricks) {
+      b.fromRow = b.visualRow != null ? b.visualRow : b.row;
+      if (b.pushSteps > 0) b.row = Math.max(0, b.row - b.pushSteps);
+      let adv = sudden ? 2 : 1;
+      if (b.freezeTurns > 0) {
+        adv = 0;
+        b.freezeTurns--;
+      }
+      b.row += adv;
+      b.pushSteps = 0;
+      if (b.row >= CFG.DANGER_ROW) {
+        anyBreached = true;
+        bossBreached = bossBreached || b.tier === 'boss';
+        b.willBreach = true;
+      }
+    }
+    Tele.log('enemy_advance', { side: side.key, anyBreached, sudden });
+    return { anyBreached, bossBreached };
+  },
+
+  applyBreach(side, info) {
+    if (!info.anyBreached) {
+      side.bricks = side.bricks.filter((b) => !b.willBreach);
+      return;
+    }
+    const s = this.state;
+    const cost = info.bossBreached ? CFG.BOSS_BREACH_COST : 1;
+    side.hearts = Math.max(0, side.hearts - cost);
+    s.shake = Math.max(s.shake, side.isAI ? 6 : 11);
+    s.hitstop = Math.max(s.hitstop, 0.08);
+
+    for (const b of [...side.bricks]) {
+      if (b.willBreach) {
+        this.burst(b, '#ff8d8d', 10);
+        this.removeBrick(side, b);
+      }
+    }
+    for (const b of [...side.bricks]) {
+      if (b.tier === 'normal' && b.row >= CFG.DANGER_ROW - 1) {
+        this.burst(b, '#ff8d8d', 6);
+        this.removeBrick(side, b);
+      }
+    }
+    s.rings.push({
+      x: this.W / 2, y: side.dangerY, r: 20, max: this.W * 0.9,
+      t: 0, life: 0.5, color: side.isAI ? '#ffd23c' : '#ff5a5a',
+    });
+    this.addText(this.W / 2, side.dangerY - side.sign * 18,
+      info.bossBreached ? '💔💔 BOSS 突破' : '💔 防线被突破',
+      side.isAI ? '#ffd23c' : '#ff5a5a', 17);
+    Tele.log('breach_resolved', { side: side.key, cost, hearts: side.hearts });
+    if (!side.isAI) { Sfx.leak(); vibe(120); }
+    this.hooks.breach && this.hooks.breach(side.key, side.hearts, cost);
+    if (side.hearts <= 0) this.endMatch(side);
+  },
+
+  updateResolve(dt) {
+    const s = this.state;
+    const r = s.resolve;
+    if (!r) { this.beginPrepare(s.round + 1); return; }
+    r.t += dt;
+    s.momentumShown += (s.momentum - s.momentumShown) * Math.min(1, dt * 6);
+
+    const resultDur = 0.38;
+    const momDur = 0.32;
+    const advDur = CFG.ADVANCE_ANIM_TIME;
+
+    if (r.step === 'result' && r.t >= resultDur) {
+      r.step = 'momentum';
+      r.t = 0;
+      Sfx.momentum();
+    } else if (r.step === 'momentum' && r.t >= momDur) {
+      r.step = 'advance';
+      r.t = 0;
+      Sfx.advance();
+    } else if (r.step === 'advance') {
+      const f = clamp(r.t / advDur, 0, 1);
+      const ease = 1 - Math.pow(1 - f, 3);
+      for (const side of this.sides()) {
+        for (const b of side.bricks) {
+          const to = b.willBreach ? CFG.DANGER_ROW : b.row;
+          b.visualRow = (b.fromRow != null ? b.fromRow : b.row) + (to - (b.fromRow != null ? b.fromRow : b.row)) * ease;
+        }
+        this.syncBrickGeom(side, false);
+      }
+      if (r.t >= advDur) {
+        r.step = 'aftermath';
+        r.t = 0;
+        if (!r.breached) {
+          r.breached = true;
+          this.applyBreach(s.p, r.pAdv);
+          if (s.phase === 'over') return;
+          this.applyBreach(s.e, r.eAdv);
+          if (s.phase === 'over') return;
+        }
+        if (!r.spawned) {
+          r.spawned = true;
+          this.spawnWave(s.round + 1);
+        }
+      }
+    } else if (r.step === 'aftermath' && r.t >= 0.22) {
+      this.beginPrepare(s.round + 1);
+    }
   },
 
   // ==================== 主更新 ====================
@@ -517,63 +1058,27 @@ const Game = {
     if (s.hitstop > 0) { s.hitstop -= dt; dt *= 0.2; }
     s.time += dt;
     s.shake = Math.max(0, s.shake - dt * 26);
-    s.launchT = Math.max(0, s.launchT - dt);
     this.updateFx(dt);
 
     if (s.phase === 'over' || s.phase === 'menu') return;
 
-    // 预警计时在任何阶段都走，让因果链跨阶段可见
-    for (const side of this.sides()) {
-      if (side.raidWarnT > 0) {
-        side.raidWarnT -= dt;
-        if (side.raidWarnT <= 0) {
-          const foe = this.other(side);
-          foe.pendingRaid = CFG.RAID_UNITS(s.round);
-          Tele.log('raid_queued', { from: side.key, n: foe.pendingRaid });
-          this.hooks.raidIncoming && this.hooks.raidIncoming(foe.key, foe.pendingRaid);
-        }
-      }
-    }
-
     if (s.phase === 'prepare') { this.updatePrepare(dt); return; }
-
-    if (s.phase === 'resolve') {
-      this.updateDocking(dt);
-      s.resolveT -= dt;
-      if (s.resolveT <= 0) this.beginPrepare(s.round + 1);
+    if (s.phase === 'aim') { this.updateAim(dt); return; }
+    if (s.phase === 'launch') { this.updateLaunch(dt); return; }
+    if (s.phase === 'execute') {
+      s.executeT += dt;
+      this.updateProjectilesAll(dt);
+      if (this.bothVolleyDone() || s.executeT >= CFG.EXECUTE_MAX_TIME) this.beginRecall();
       return;
     }
-
-    // ---- COMBAT ----
-    this.updatePlayerPaddle(dt);
-    this.updateAIPaddle(dt);
-    for (const side of this.sides()) {
-      side.focus = Math.max(0, side.focus - CFG.FOCUS_DECAY * dt);
-      this.updateProjectiles(side, dt);
-    }
-
-    s.combatT -= dt;
-    if (s.spawnLeft > 0) {
-      s.spawnTimer -= dt;
-      if (s.spawnTimer <= 0) {
-        this.spawnRowBoth();
-        s.spawnLeft--;
-        s.spawnTimer = s.spawnInterval;
-      }
-    }
-
-    this.updateBricks(s.p, dt);
-    if (s.phase !== 'combat') return;
-    this.updateBricks(s.e, dt);
-    if (s.phase !== 'combat') return;
-
-    this.updateComets(dt);
-    if (s.combatT <= 0) this.beginResolve();
+    if (s.phase === 'recall') { this.updateRecall(dt); return; }
+    if (s.phase === 'resolve') { this.updateResolve(dt); return; }
   },
 
   updatePrepare(dt) {
     const s = this.state, d = s.draft;
     if (!d) return;
+    this.idleBricks(dt);
 
     if (d.stage === 'choose' && CFG.PREPARE_TIME > 0) {
       s.prepareT -= dt;
@@ -602,231 +1107,143 @@ const Game = {
     }
     if (d.stage === 'ready') {
       d.t -= dt;
-      if (d.t <= 0) this.beginCombat();
+      if (d.t <= 0) this.finishPrepare();
     }
   },
 
-  beginResolve() {
+  updateAim(dt) {
     const s = this.state;
-    s.phase = 'resolve';
-    s.resolveT = CFG.RESOLVE_TIME;
+    this.idleBricks(dt);
+    if (this.keys.left) this.nudgeAim(-1);
+    if (this.keys.right) this.nudgeAim(1);
+    if (CFG.AIM_TIME > 0) {
+      s.aimT -= dt;
+      if (s.aimT <= 0) this.confirmAim();
+    }
+  },
+
+  idleBricks(dt) {
     for (const side of this.sides()) {
-      for (const p of side.projectiles) { p.docking = true; p.dockT = 0; }
-    }
-    Tele.log('combat_end', {
-      pHearts: s.p.hearts, eHearts: s.e.hearts,
-      pLeft: s.p.bricks.length, eLeft: s.e.bricks.length,
-    });
-    this.hooks.resolveStart && this.hooks.resolveStart();
-  },
-
-  updateDocking(dt) {
-    for (const side of this.sides()) {
-      for (let i = side.projectiles.length - 1; i >= 0; i--) {
-        const p = side.projectiles[i];
-        const pos = this.cannonPos(side, p.slot);
-        p.dockT = (p.dockT || 0) + dt;
-        const f = Math.min(1, p.dockT / (CFG.RESOLVE_TIME * 0.8));
-        p.x += (pos.x - p.x) * Math.min(1, dt * 9);
-        p.y += (pos.y - p.y) * Math.min(1, dt * 9);
-        p.dockScale = 1 - f * 0.85;
-        if (f >= 1) side.projectiles.splice(i, 1);
+      for (const k of side.bricks) {
+        k.spawnT += dt;
+        k.flash = Math.max(0, k.flash - dt * 6);
+        this.flushDmgText(side, k, dt, false);
       }
+      this.syncBrickGeom(side, sPhaseSnap(this.state.phase));
     }
-  },
-
-  // ==================== 板子 ====================
-  setPaddleX(x) {
-    const s = this.state;
-    if (!s || s.phase !== 'combat') return;   // 战斗时才允许操作板子
-    const hw = this.paddleW() / 2;
-    s.p.paddle.tx = clamp(x, hw, this.W - hw);
-    s.p.paddle.x = s.p.paddle.tx;
-  },
-
-  updatePlayerPaddle(dt) {
-    const p = this.state.p;
-    const hw = this.paddleW() / 2;
-    let dir = 0;
-    if (this.keys.left) dir -= 1;
-    if (this.keys.right) dir += 1;
-    if (dir !== 0) p.paddle.tx = clamp(p.paddle.tx + dir * CFG.PADDLE_SPEED * dt, hw, this.W - hw);
-    p.paddle.tx = clamp(p.paddle.tx, hw, this.W - hw);
-    p.paddle.x += (p.paddle.tx - p.paddle.x) * Math.min(1, dt * 22);
-    p.paddle.flash = Math.max(0, p.paddle.flash - dt * 4);
-  },
-
-  updateAIPaddle(dt) {
-    const e = this.state.e;
-    const hw = this.paddleW() / 2;
-    let target = null, bestT = Infinity;
-
-    for (const b of e.projectiles) {
-      const toward = b.vy * e.sign < 0;
-      if (!toward) { b.aiRolled = false; continue; }
-      if (!b.aiRolled) {
-        b.aiRolled = true;
-        b.aiCatch = Math.random() < CFG.AI.catch;
-        // 瞄准误差：不给 AI 永远板心接球的特权，完美率才接近人类
-        b.aiErr = rand(-1, 1) * hw * CFG.AI.aimError;
-      }
-      const t = Math.abs(b.y - e.paddleY) / (Math.abs(b.vy) || 1);
-      if (t < bestT) { bestT = t; target = b; }
-    }
-
-    if (target) {
-      let px = target.x + target.vx * bestT;
-      if (px < 0) px = -px;
-      else if (px > this.W) px = 2 * this.W - px;
-      px += target.aiCatch ? target.aiErr : (target.x < this.W / 2 ? 1 : -1) * (hw * 2 + 30);
-      e.paddle.tx = clamp(px, hw, this.W - hw);
-    }
-    const step = CFG.AI.paddleSpeed * dt;
-    e.paddle.x += clamp(e.paddle.tx - e.paddle.x, -step, step);
-    e.paddle.x = clamp(e.paddle.x, hw, this.W - hw);
-    e.paddle.flash = Math.max(0, e.paddle.flash - dt * 4);
-  },
-
-  tryPaddle(side, b) {
-    if (b.padCd > 0) return false;
-    const plane = side.paddleY - side.sign * (CFG.PADDLE_H / 2);
-    if (b.vy * side.sign <= 0) return false;
-    const reached = side.sign > 0 ? (b.y + b.r >= plane) : (b.y - b.r <= plane);
-    if (!reached) return false;
-
-    const hw = this.paddleW() / 2 + CFG.MAGNET_PX;
-    const off = (b.x - side.paddle.x) / hw;
-    if (Math.abs(off) > 1) return false;      // 漏接：外墙弹回，只损失机会不扣血
-
-    const a = clamp(off, -1, 1) * CFG.PADDLE_MAX_ANGLE;
-    const perfect = Math.abs(off) <= CFG.PERFECT_ZONE;
-    b.vx = Math.sin(a) * b.speed;
-    b.vy = -side.sign * Math.cos(a) * b.speed;
-    b.y = plane - side.sign * (b.r + 1);
-    b.padCd = 0.12;
-    b.boost = perfect ? 0.35 : 0;
-
-    const gain = perfect ? CFG.FOCUS_PERFECT : CFG.FOCUS_NORMAL;
-    side.focus = Math.min(CFG.FOCUS_MAX, side.focus + gain);
-    side.catches++;
-    side.paddle.flash = 1;
-
-    if (perfect) {
-      side.perfects++;
-      side.perfectStreak++;
-      if (side.perfectStreak % CFG.PERFECT_STREAK_FOR_METER === 0) this.addMeter(side, 1);
-      // 雷神球：完美接球追加一次雷击
-      if (b.type === 'thunder' && b.lvl === 3) this.perfectBolt(side, b);
-    } else {
-      side.perfectStreak = 0;
-    }
-
-    const color = CFG.BALL_TYPES[b.type].color;
-    const s = this.state;
-    const puff = side.isAI ? 0 : (perfect ? 10 : 5);
-    for (let i = 0; i < puff; i++) {
-      s.parts.push({
-        x: b.x, y: side.paddleY, vx: rand(-90, 90), vy: -side.sign * rand(30, 150),
-        size: rand(1.5, 3.5), color: perfect ? '#ffffff' : color, t: 0, life: rand(0.2, 0.4),
-      });
-    }
-    if (!side.isAI) {
-      Tele.log(perfect ? 'perfect_catch' : 'catch', { focus: Math.round(side.focus) });
-      this.addText(b.x, side.paddleY - 18, perfect ? `完美 +${gain}` : `+${gain}`,
-        perfect ? '#ffd23c' : '#9fe8ff', perfect ? 14 : 11);
-      if (perfect) { Sfx.perfect(); vibe(18); } else Sfx.katch();
-    }
-    return true;
-  },
-
-  perfectBolt(side, b) {
-    const alive = side.bricks.filter((k) => k.hp > 0);
-    if (!alive.length) return;
-    const k = alive[randInt(0, alive.length - 1)];
-    const kx = k.x + k.w / 2, ky = k.y + k.h / 2;
-    this.state.bolts.push(this.makeBolt(b.x, b.y, kx, ky));
-    this.damageBrick(side, k, this.projDmg(side, b) * CFG.THUNDER_PERFECT_BOLT, '#ffd23c', b, true, false);
-    if (!side.isAI) this.addText(kx, ky - 12, '雷神追击!', '#ffd23c', 12);
   },
 
   // ==================== 弹珠 ====================
-  projDmg(side, p) {
-    return p.baseDmg * (1 + CFG.FOCUS_DMG_MAX * (side.focus / CFG.FOCUS_MAX));
+  updateProjectilesAll(dt) {
+    this.idleBricks(dt);
+    for (const side of this.sides()) this.updateProjectiles(side, dt);
   },
 
   updateProjectiles(side, dt) {
     const s = this.state;
-    for (const b of side.projectiles) {
-      b.born += dt;
-      b.spin += dt * (2 + b.lvl * 0.5);
-      if (b.padCd > 0) b.padCd -= dt;
-      if (b.boost > 0) b.boost = Math.max(0, b.boost - dt);
-      const spd = b.speed * (b.boost > 0 ? CFG.PERFECT_BOOST : 1);
-      const cur = Math.hypot(b.vx, b.vy) || 1;
-      b.vx = (b.vx / cur) * spd;
-      b.vy = (b.vy / cur) * spd;
+    for (let i = side.projectiles.length - 1; i >= 0; i--) {
+      const p = side.projectiles[i];
+      if (p.recalling) continue;
+      p.age += dt;
+      p.spin += dt * (2 + p.lvl * 0.5);
 
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
 
-      if (b.x < b.r) { b.x = b.r; b.vx = Math.abs(b.vx); }
-      else if (b.x > this.W - b.r) { b.x = this.W - b.r; b.vx = -Math.abs(b.vx); }
+      if (p.x < p.r) { p.x = p.r; p.vx = Math.abs(p.vx); p.bounceCount++; }
+      else if (p.x > this.W - p.r) { p.x = this.W - p.r; p.vx = -Math.abs(p.vx); p.bounceCount++; }
 
-      // 中线：硬墙
       if (side.sign > 0) {
-        if (b.y < side.yMin + b.r) { b.y = side.yMin + b.r; b.vy = Math.abs(b.vy); }
-      } else if (b.y > side.yMax - b.r) { b.y = side.yMax - b.r; b.vy = -Math.abs(b.vy); }
+        if (p.y < side.yMin + p.r) { p.y = side.yMin + p.r; p.vy = Math.abs(p.vy); p.bounceCount++; }
+      } else if (p.y > side.yMax - p.r) {
+        p.y = side.yMax - p.r; p.vy = -Math.abs(p.vy); p.bounceCount++;
+      }
 
-      this.tryPaddle(side, b);
+      this.collideBricks(side, p);
 
-      // 外墙：漏接照常弹回
-      if (side.sign > 0) {
-        if (b.y > side.yMax - b.r) { b.y = side.yMax - b.r; b.vy = -Math.abs(b.vy); }
-      } else if (b.y < side.yMin + b.r) { b.y = side.yMin + b.r; b.vy = Math.abs(b.vy); }
-
+      const spd = p.speed;
       const minVy = spd * CFG.MIN_VY_RATIO;
-      if (Math.abs(b.vy) < minVy) {
-        b.vy = (b.vy >= 0 ? 1 : -1) * minVy;
-        const nv = Math.hypot(b.vx, b.vy) || 1;
-        b.vx = (b.vx / nv) * spd; b.vy = (b.vy / nv) * spd;
+      if (Math.abs(p.vy) < minVy) {
+        p.vy = (p.vy >= 0 ? 1 : -1) * minVy;
+        const nv = Math.hypot(p.vx, p.vy) || 1;
+        p.vx = (p.vx / nv) * spd;
+        p.vy = (p.vy / nv) * spd;
       }
 
-      for (const k of side.bricks) {
-        if (k.hp <= 0) continue;
-        const cx = clamp(b.x, k.x, k.x + k.w);
-        const cy = clamp(b.y, k.y, k.y + k.h);
-        const ddx = b.x - cx, ddy = b.y - cy;
-        const d2 = ddx * ddx + ddy * ddy;
-        if (d2 > b.r * b.r) continue;
-        if ((b.immune[k.id] || 0) > s.time) continue;
-        b.immune[k.id] = s.time + CFG.HIT_COOLDOWN;
-
-        let nx, ny;
-        if (d2 > 0.0001) {
-          const d = Math.sqrt(d2); nx = ddx / d; ny = ddy / d;
-        } else {
-          const dl = b.x - k.x, dr = k.x + k.w - b.x, du = b.y - k.y, db = k.y + k.h - b.y;
-          const m = Math.min(dl, dr, du, db);
-          nx = m === dl ? -1 : m === dr ? 1 : 0;
-          ny = m === du ? -1 : (m === db && nx === 0) ? 1 : 0;
-          if (nx === 0 && ny === 0) ny = -1;
-        }
-        const dot = b.vx * nx + b.vy * ny;
-        if (dot < 0) { b.vx -= 2 * dot * nx; b.vy -= 2 * dot * ny; }
-        b.x = cx + nx * (b.r + 0.5);
-        b.y = cy + ny * (b.r + 0.5);
-
-        this.hitBrick(side, b, k);
-        break;
+      if (this.crossedReturn(side, p) && p.age >= CFG.MIN_FLIGHT_TIME && p.vy * side.sign > 0) {
+        this.collectProjectile(side, p, true);
+        Sfx.recall();
+        continue;
       }
 
-      b.tt += dt;
-      if (b.tt > 0.02) {
-        b.tt = 0;
-        b.trail.push({ x: b.x, y: b.y });
-        if (b.trail.length > 8) b.trail.shift();
+      if (p.age >= CFG.MAX_PROJECTILE_AGE || p.bounceCount >= CFG.MAX_BOUNCES) {
+        p.recalling = true;
+        p.active = false;
+        this.markVolleyDone(side);
+      }
+
+      p.tt += dt;
+      if (p.tt > 0.02) {
+        p.tt = 0;
+        p.trail.push({ x: p.x, y: p.y });
+        const cap = side.isAI ? 4 : 6;
+        if (p.trail.length > cap) p.trail.shift();
       }
     }
+    this.markVolleyDone(side);
+  },
+
+  crossedReturn(side, p) {
+    return side.sign > 0 ? (p.y + p.r >= side.returnY) : (p.y - p.r <= side.returnY);
+  },
+
+  collideBricks(side, p) {
+    const s = this.state;
+    const pad = CFG.HIT_PAD;
+    for (const k of side.bricks) {
+      if (k.hp <= 0) continue;
+      const cx = clamp(p.x, k.x - pad, k.x + k.w + pad);
+      const cy = clamp(p.y, k.y - pad, k.y + k.h + pad);
+      const ddx = p.x - cx, ddy = p.y - cy;
+      const d2 = ddx * ddx + ddy * ddy;
+      const rr = p.r * p.r;
+      if (d2 > rr) continue;
+      if ((p.immune[k.id] || 0) > s.time) continue;
+      p.immune[k.id] = s.time + CFG.HIT_COOLDOWN;
+
+      let nx, ny;
+      if (d2 > 0.0001) {
+        const d = Math.sqrt(d2); nx = ddx / d; ny = ddy / d;
+      } else {
+        const dl = p.x - k.x, dr = k.x + k.w - p.x, du = p.y - k.y, db = k.y + k.h - p.y;
+        const m = Math.min(dl, dr, du, db);
+        nx = m === dl ? -1 : m === dr ? 1 : 0;
+        ny = m === du ? -1 : (m === db && nx === 0) ? 1 : 0;
+        if (nx === 0 && ny === 0) ny = -side.sign;
+      }
+      const dot = p.vx * nx + p.vy * ny;
+      if (dot < 0) { p.vx -= 2 * dot * nx; p.vy -= 2 * dot * ny; }
+      p.x = cx + nx * (p.r + 0.5);
+      p.y = cy + ny * (p.r + 0.5);
+      p.bounceCount++;
+      this.hitBrick(side, p, k);
+      break;
+    }
+  },
+
+  canProc(side, coreId) {
+    const core = this.coreById(side, coreId);
+    if (!core) return true;
+    if ((core.fxUntil || 0) > this.state.time) return false;
+    core.fxUntil = this.state.time + CFG.EFFECT_CD;
+    return true;
+  },
+
+  bumpCore(side, coreId, key) {
+    const core = this.coreById(side, coreId);
+    if (!core) return 0;
+    core[key] = (core[key] || 0) + 1;
+    return core[key];
   },
 
   // ==================== 命中效果 ====================
@@ -834,8 +1251,9 @@ const Game = {
     const s = this.state;
     const info = CFG.BALL_TYPES[ball.type];
     const color = info.color;
-    const dmg = this.projDmg(side, ball);
-    const li = ball.lvl - 1;
+    const dmg = ball.baseDmg;
+    const li = Math.min(ball.lvl, 3) - 1;
+    const proc = this.canProc(side, ball.coreId);
     Sfx.hit();
     this.damageBrick(side, brick, dmg, color, ball, false, side.isAI);
 
@@ -843,6 +1261,7 @@ const Game = {
 
     const splash = (radius, pct, extra) => {
       s.rings.push({ x: bx, y: by, r: 8, max: radius, t: 0, life: 0.32, color });
+      if (!proc) return;
       for (const k of [...side.bricks]) {
         if (k === brick || k.hp <= 0) continue;
         const kx = k.x + k.w / 2, ky = k.y + k.h / 2;
@@ -852,7 +1271,7 @@ const Game = {
         }
       }
     };
-    const chain = (n, pct, range) => {
+    const chain = (n, pct, range, extra) => {
       const targets = side.bricks
         .filter((k) => k !== brick && k.hp > 0)
         .map((k) => {
@@ -865,22 +1284,24 @@ const Game = {
       let px = bx, py = by;
       for (const o of targets) {
         s.bolts.push(this.makeBolt(px, py, o.kx, o.ky));
-        this.damageBrick(side, o.k, dmg * pct, color, ball, true, side.isAI);
+        if (proc) {
+          this.damageBrick(side, o.k, dmg * pct, color, ball, true, side.isAI);
+          if (extra) extra(o.k);
+        }
         px = o.kx; py = o.ky;
       }
       return targets;
     };
-    const slow = (k, dur) => { k.slowUntil = Math.max(k.slowUntil, s.time + dur); };
 
     switch (ball.type) {
       case 'fire': {
         splash(CFG.FIRE_RADIUS[li], CFG.FIRE_SPLASH_PCT[li]);
         if (ball.lvl === 3) {
-          ball.novaCount++;
-          if (ball.novaCount % CFG.FIRE_NOVA_EVERY === 0) {
+          const n = this.bumpCore(side, ball.coreId, 'novaCount');
+          if (n && n % CFG.FIRE_NOVA_EVERY === 0) {
             splash(CFG.FIRE_NOVA_RADIUS, CFG.FIRE_NOVA_PCT);
             s.shake = Math.max(s.shake, 7);
-            this.addText(bx, by - 14, '超级爆炸!', '#ff8a3c', 15);
+            if (!side.isAI) this.addText(bx, by - 14, '超级爆炸!', '#ff8a3c', 15);
             Sfx.nova();
           }
         }
@@ -888,30 +1309,27 @@ const Game = {
       }
       case 'thunder':
         chain(CFG.THUNDER_CHAINS[li], CFG.THUNDER_PCT[li], CFG.THUNDER_RANGE);
+        if (ball.lvl === 3) {
+          const n = this.bumpCore(side, ball.coreId, 'stormCount');
+          if (n && n % CFG.THUNDER_STORM_HITS === 0) this.stormBolt(side, ball);
+        }
         break;
       case 'ice': {
-        slow(brick, CFG.ICE_DUR[li]);
-        const r = CFG.ICE_SPLASH_RADIUS[li];
-        if (r > 0) {
+        this.addChill(brick, CFG.ICE_CHILL[li]);
+        const rad = CFG.ICE_SPLASH_RADIUS[li];
+        if (rad > 0) {
           for (const k of side.bricks) {
             if (k === brick || k.hp <= 0) continue;
             const kx = k.x + k.w / 2, ky = k.y + k.h / 2;
-            if ((kx - bx) ** 2 + (ky - by) ** 2 <= r * r) slow(k, CFG.ICE_DUR[li] * 0.7);
+            if ((kx - bx) ** 2 + (ky - by) ** 2 <= rad * rad) {
+              this.addChill(k, CFG.ICE_CHILL[li] * 0.6);
+            }
           }
-          s.rings.push({ x: bx, y: by, r: 6, max: r, t: 0, life: 0.3, color });
+          s.rings.push({ x: bx, y: by, r: 6, max: rad, t: 0, life: 0.3, color });
         }
         if (ball.lvl === 3) {
-          ball.freezeCount++;
-          if (ball.freezeCount % CFG.ICE_FREEZE_HITS === 0) {
-            for (const k of side.bricks) {
-              if (Math.abs((k.y + k.h / 2) - by) <= CFG.BRICK_H) {
-                k.stunUntil = s.time + CFG.ICE_FREEZE_DUR;
-                slow(k, CFG.ICE_DUR[li]);
-              }
-            }
-            this.addText(this.W / 2, by, '❄️ 整排冻结', '#7ecbff', 15);
-            Sfx.freeze();
-          }
+          const n = this.bumpCore(side, ball.coreId, 'freezeCount');
+          if (n && n % CFG.ICE_FREEZE_HITS === 0) this.freezeRow(side, brick);
         }
         break;
       }
@@ -921,32 +1339,66 @@ const Game = {
         s.shake = Math.max(s.shake, 4);
         break;
       case 'steam':
-        splash(CFG.STEAM_RADIUS, CFG.STEAM_PCT, (k) => {
-          slow(k, CFG.STEAM_SLOW_DUR);
-          this.pushBrick(side, k, CFG.STEAM_PUSH);
-        });
-        slow(brick, CFG.STEAM_SLOW_DUR);
-        this.pushBrick(side, brick, CFG.STEAM_PUSH);
+        splash(CFG.STEAM_RADIUS, CFG.STEAM_PCT, (k) => { k.pushSteps = 1; });
+        brick.pushSteps = 1;
         break;
       case 'frost': {
-        const dur = brick.tier === 'boss' ? CFG.FROST_STUN_BOSS : CFG.FROST_STUN;
-        brick.stunUntil = Math.max(brick.stunUntil, s.time + dur);
-        slow(brick, CFG.ICE_DUR[2]);
-        const hits = chain(CFG.FROST_CHAINS, CFG.FROST_PCT, CFG.THUNDER_RANGE);
-        for (const o of hits) {
-          o.k.stunUntil = Math.max(o.k.stunUntil, s.time + dur * 0.7);
-        }
-        if (!side.isAI) this.addText(bx, by - 10, '定身!', '#7ecbff', 12);
+        this.applyFrost(brick, 1);
+        chain(CFG.FROST_CHAINS, CFG.FROST_PCT, CFG.THUNDER_RANGE, (k) => {
+          this.addChill(k, CFG.FROST_CHILL_CHAIN);
+        });
+        if (!side.isAI) this.addText(bx, by - 10, '冻结', '#7ecbff', 12);
         break;
       }
     }
   },
 
-  // 击退：把敌人推回裂隙方向，但不能越过裂隙
-  pushBrick(side, k, px) {
-    k.y -= side.sign * px;
-    if (side.sign > 0) k.y = Math.max(side.yMin, k.y);
-    else k.y = Math.min(side.yMax - k.h, k.y);
+  addChill(k, v) {
+    k.chill = (k.chill || 0) + v;
+    while (k.chill >= CFG.ICE_CHILL_CAP) {
+      k.chill -= CFG.ICE_CHILL_CAP;
+      k.freezeTurns = Math.max(k.freezeTurns || 0, 1);
+    }
+  },
+
+  applyFrost(k) {
+    if (k.tier === 'boss') {
+      k.frostGauge = (k.frostGauge || 0) + CFG.FROST_BOSS_GAUGE;
+      if (k.frostGauge >= CFG.FROST_BOSS_NEED) {
+        k.frostGauge = 0;
+        k.freezeTurns = Math.max(k.freezeTurns || 0, 1);
+      }
+    } else {
+      k.freezeTurns = Math.max(k.freezeTurns || 0, 1);
+    }
+  },
+
+  freezeRow(side, brick) {
+    for (const k of side.bricks) {
+      if (k.row !== brick.row || k.hp <= 0) continue;
+      if (k.tier === 'boss') {
+        k.bossFreezeHits = (k.bossFreezeHits || 0) + 1;
+        if (k.bossFreezeHits >= 2) {
+          k.freezeTurns = Math.max(k.freezeTurns || 0, 1);
+          k.bossFreezeHits = 0;
+        }
+      } else {
+        k.freezeTurns = Math.max(k.freezeTurns || 0, 1);
+      }
+    }
+    this.addText(this.W / 2, brick.y + brick.h / 2, '❄️ 整排冻结', '#7ecbff', 15);
+    Sfx.freeze();
+  },
+
+  stormBolt(side, ball) {
+    const alive = side.bricks.filter((k) => k.hp > 0);
+    if (!alive.length) return;
+    alive.sort((a, b) => b.hp - a.hp);
+    const k = alive[0];
+    const kx = k.x + k.w / 2, ky = k.y + k.h / 2;
+    this.state.bolts.push(this.makeBolt(ball.x, ball.y, kx, ky));
+    this.damageBrick(side, k, ball.baseDmg * CFG.THUNDER_STORM_MUL, '#ffd23c', ball, true, side.isAI);
+    if (!side.isAI) this.addText(kx, ky - 12, '雷神追击!', '#ffd23c', 12);
   },
 
   makeBolt(x1, y1, x2, y2) {
@@ -961,157 +1413,116 @@ const Game = {
 
   damageBrick(side, k, dmg, color, ball, isSub, silent) {
     if (k.hp <= 0) return;
+    const dealt = Math.min(dmg, k.hp);
     k.hp -= dmg;
     k.flash = 1;
+    if (!k.isRaid && k.maxHp > 0) {
+      const value = CFG.THREAT_VALUE[k.tier] || 1;
+      side.roundStats.threatRemoved += (dealt / k.maxHp) * value;
+    }
     if (!silent) {
-      this.addText(
-        k.x + k.w / 2 + rand(-8, 8), k.y + rand(-2, 4),
-        '-' + Math.max(1, Math.round(dmg)), color, isSub ? 10 : 12.5
-      );
+      k.dmgBuf = (k.dmgBuf || 0) + dmg;
+      k.dmgColor = color;
+      k.dmgSub = isSub;
     }
     if (k.hp <= 0) this.killBrick(side, k);
   },
 
-  // ==================== 敌军 ====================
-  spawnRowBoth() {
+  flushDmgText(side, k, dt, force) {
+    if (!k.dmgBuf) return;
+    k.dmgWait = (k.dmgWait || 0) + (typeof dt === 'number' ? dt : 0.016);
+    if (!force && k.dmgWait < 0.1) return;
+    if (!side.isAI) {
+      this.addText(
+        k.x + k.w / 2 + rand(-8, 8), k.y + rand(-2, 4),
+        '-' + Math.max(1, Math.round(k.dmgBuf)), k.dmgColor || '#fff', k.dmgSub ? 10 : 12.5
+      );
+    }
+    k.dmgBuf = 0;
+    k.dmgWait = 0;
+  },
+
+  // ==================== 敌军生成 ====================
+  spawnWave(round) {
     const s = this.state;
-    const r = s.round;
+    const r = Math.max(1, round);
     const bw = this.brickW();
     const [lo, hi] = CFG.perRow(r);
-    const cols = shuffle([...Array(CFG.BRICK_COLS).keys()]);
+    const cols = shuffle([...Array(CFG.BOARD_COLS).keys()]);
     const layout = cols.slice(0, randInt(lo, hi)).map((c) => ({
       c,
-      elite: Math.random() < CFG.eliteP(r),
+      elite: rng() < CFG.eliteP(r),
       roll: rand(0.92, 1.12),
     }));
-    const mul = s.sudden ? 1 + (r - CFG.ROUND_LIMIT) * 0.25 : 1;
+    const mul = r > CFG.ROUND_LIMIT ? 1 + (r - CFG.ROUND_LIMIT) * 0.25 : 1;
+
     for (const side of this.sides()) {
       if (side.bricks.length >= CFG.MAX_BRICKS) continue;
       for (const u of layout) {
+        if (this.occupied(side, u.c, 0)) continue;
         const hp = Math.max(1, Math.round(CFG.brickHp(r) * mul * (u.elite ? CFG.ELITE_HP_MUL : 1) * u.roll));
-        this.addBrick(side, u.c, u.elite ? 'elite' : 'normal', hp, bw, CFG.BRICK_H, false);
+        this.addBrick(side, u.c, 0, u.elite ? 'elite' : 'normal', hp, false);
+      }
+      if (side.pendingRaid > 0) {
+        this.spawnRaid(side, side.pendingRaid);
+        side.pendingRaid = 0;
       }
     }
+    if (CFG.BOSS_ROUNDS.includes(r)) {
+      for (const side of this.sides()) this.spawnBoss(side, r);
+      Sfx.boss();
+      this.hooks.boss && this.hooks.boss();
+    }
+    for (const side of this.sides()) this.syncBrickGeom(side, true);
   },
 
   spawnRaid(side, n) {
-    const r = this.state.round;
-    const bw = this.brickW();
-    const cols = shuffle([...Array(CFG.BRICK_COLS).keys()]).slice(0, n);
+    const r = Math.max(1, this.state.round + (this.state.phase === 'resolve' ? 1 : 0));
+    const cols = shuffle([...Array(CFG.BOARD_COLS).keys()]);
+    let spawned = 0;
     for (const c of cols) {
+      if (spawned >= n) break;
+      if (this.occupied(side, c, 0)) continue;
       const hp = Math.max(1, Math.round(CFG.brickHp(r) * CFG.RAID_HP_MUL));
-      this.addBrick(side, c, 'normal', hp, bw, CFG.BRICK_H, true);
+      this.addBrick(side, c, 0, 'normal', hp, true);
+      spawned++;
     }
-    side.raidAlive += n;
     this.state.shake = Math.max(this.state.shake, 5);
-    Tele.log('raid_spawned', { side: side.key, n });
-    this.hooks.raidSpawned && this.hooks.raidSpawned(side.key, n);
+    Tele.log('raid_spawned', { side: side.key, n: spawned });
+    this.hooks.raidSpawned && this.hooks.raidSpawned(side.key, spawned);
   },
 
-  spawnBoss(side) {
-    const r = this.state.round;
-    const bw = this.brickW();
-    const cw = 2 * bw + CFG.BRICK_GAP;
-    const ch = 2 * CFG.BRICK_H + 4;
+  spawnBoss(side, round) {
+    const r = round || this.state.round;
+    let col = -1;
+    for (let tries = 0; tries < 8; tries++) {
+      const c = randInt(0, CFG.BOARD_COLS - 2);
+      if (!this.occupied(side, c, 0) && !this.occupied(side, c + 1, 0)) { col = c; break; }
+    }
+    if (col < 0) return;
     const hp = Math.max(20, Math.round(CFG.brickHp(r) * CFG.BOSS_HP_MUL));
-    this.addBrick(side, randInt(1, CFG.BRICK_COLS - 3), 'boss', hp, cw, ch, false);
+    this.addBrick(side, col, 0, 'boss', hp, false);
   },
 
-  addBrick(side, col, tier, hp, w, h, isRaid) {
-    const bw = this.brickW();
-    const x = CFG.BRICK_MARGIN + col * (bw + CFG.BRICK_GAP);
-    const y = side.key === 'p' ? side.yMin - h * 0.2 : side.yMax - h * 0.8;
-    side.bricks.push({
-      id: uid(), x, y, w, h,
+  addBrick(side, col, row, tier, hp, isRaid) {
+    const b = {
+      id: uid(), col, row, visualRow: row,
+      x: 0, y: 0, w: 0, h: 0,
       hp, maxHp: hp, tier, isRaid: !!isRaid,
-      slowUntil: 0, stunUntil: 0, flash: 0, spawnT: 0,
-    });
-  },
-
-  updateBricks(side, dt) {
-    const s = this.state;
-    const travel = (side.yMax - side.yMin) - CFG.DANGER_PAD;
-    const base = (travel / (CFG.crossRounds(Math.min(s.round, CFG.ROUND_LIMIT)) * CFG.COMBAT_TIME))
-      * (s.sudden ? 1 + (s.round - CFG.ROUND_LIMIT) * CFG.SUDDEN_SPEED_STEP : 1);
-    for (const k of [...side.bricks]) {
-      k.spawnT += dt;
-      k.flash = Math.max(0, k.flash - dt * 6);
-      if (k.stunUntil > s.time) continue;
-      const slowMul = k.slowUntil > s.time ? (k.tier === 'boss' ? CFG.ICE_SLOW_BOSS : CFG.ICE_SLOW) : 1;
-      const tierMul = k.tier === 'boss' ? 0.55 : 1;
-      k.y += base * slowMul * tierMul * dt * side.sign;
-
-      const leaked = side.sign > 0 ? (k.y + k.h >= side.dangerY) : (k.y <= side.dangerY);
-      if (leaked) {
-        this.breach(side, k);
-        if (s.phase === 'over') return;
-      }
-    }
-  },
-
-  // ---------- 突破：掉心 + 防线震荡 ----------
-  breach(side, k) {
-    const s = this.state;
-    const boss = k.tier === 'boss';
-    this.removeBrick(side, k);
-
-    if (s.time < side.invulnUntil) return;    // 保护期内不重复掉心
-
-    const cost = boss ? CFG.BOSS_BREACH_COST : 1;
-    side.hearts = Math.max(0, side.hearts - cost);
-    side.invulnUntil = s.time + CFG.BREACH_INVULN;
-    side.focus = Math.max(0, side.focus - 25);
-    s.shake = Math.max(s.shake, side.isAI ? 6 : 11);
-    s.hitstop = Math.max(s.hitstop, 0.1);
-
-    // 防线震荡：清掉危险线附近的敌人，给一次喘息
-    const shockBand = CFG.DANGER_PAD + 26;
-    for (const b of [...side.bricks]) {
-      const d = Math.abs((b.y + b.h / 2) - side.dangerY);
-      if (d <= shockBand) {
-        if (b.isRaid) side.raidAlive = Math.max(0, side.raidAlive - 1);
-        this.burst(b, '#ff8d8d', 10);
-        this.removeBrick(side, b);
-      }
-    }
-    s.rings.push({
-      x: this.W / 2, y: side.dangerY, r: 20, max: this.W * 0.9,
-      t: 0, life: 0.5, color: side.isAI ? '#ffd23c' : '#ff5a5a',
-    });
-    this.addText(this.W / 2, side.dangerY - side.sign * 18,
-      boss ? '💔💔 BOSS 突破' : '💔 防线被突破', side.isAI ? '#ffd23c' : '#ff5a5a', 17);
-
-    Tele.log('breach', { side: side.key, cost, hearts: side.hearts });
-    if (!side.isAI) { Sfx.leak(); vibe(120); }
-    this.hooks.breach && this.hooks.breach(side.key, side.hearts, cost);
-
-    if (side.hearts <= 0) this.endMatch(side);
+      chill: 0, freezeTurns: 0, pushSteps: 0, frostGauge: 0,
+      flash: 0, spawnT: 0, willBreach: false,
+    };
+    const g = this.brickGeom(side, b);
+    b.x = g.x; b.y = g.y; b.w = g.w; b.h = g.h;
+    side.bricks.push(b);
   },
 
   killBrick(side, k) {
     const s = this.state;
+    this.flushDmgText(side, k, 0, true);
     this.removeBrick(side, k);
     side.kills++;
-
-    if (k.isRaid) {
-      // 突袭单位不再产生新的战势，避免雪球连锁
-      const was = side.raidAlive;
-      side.raidAlive = Math.max(0, side.raidAlive - 1);
-      if (was > 0 && side.raidAlive === 0) {
-        side.focus = Math.min(CFG.FOCUS_MAX, side.focus + CFG.FOCUS_RAID_CLEAR);
-        if (!side.isAI) {
-          this.addText(this.W / 2, side.dangerY - 40, `突袭清空 +${CFG.FOCUS_RAID_CLEAR} 专注`, '#57e88c', 14);
-          Sfx.clear();
-        }
-        Tele.log('raid_cleared', { side: side.key });
-        this.hooks.raidCleared && this.hooks.raidCleared(side.key);
-      }
-    } else {
-      this.addMeter(side, CFG.METER_GAIN[k.tier] || 1);
-    }
-
-    // 敌方半场只保留最低限度的碎屑，把注意力留给己方战场
-    const n = (k.tier === 'boss' ? 30 : 12) * (side.isAI ? 0.4 : 1);
+    const n = (k.tier === 'boss' ? 28 : 10) * (side.isAI ? 0.35 : 1);
     this.burst(k, k.tier === 'boss' ? '#ff6242' : k.isRaid ? '#ff8d3c' : k.tier === 'elite' ? '#a06bff' : '#5b6f9e', n);
     if (k.tier === 'boss') {
       s.shake = Math.max(s.shake, 9);
@@ -1125,9 +1536,9 @@ const Game = {
     const s = this.state;
     for (let i = 0; i < n; i++) {
       s.parts.push({
-        x: k.x + rand(0, k.w), y: k.y + rand(0, k.h),
+        x: k.x + rand(0, k.w || 20), y: k.y + rand(0, k.h || 16),
         vx: rand(-150, 150), vy: rand(-180, 60),
-        size: rand(2, 5.5), color: Math.random() < 0.3 ? '#ffffff' : color,
+        size: rand(2, 5.5), color: rng() < 0.3 ? '#ffffff' : color,
         t: 0, life: rand(0.35, 0.65),
       });
     }
@@ -1136,33 +1547,6 @@ const Game = {
   removeBrick(side, k) {
     const i = side.bricks.indexOf(k);
     if (i >= 0) side.bricks.splice(i, 1);
-  },
-
-  // ==================== 战势槽 ====================
-  addMeter(side, n) {
-    if (side.raidWarnT > 0) return;                 // 已排队的突袭没发出去前不再累积
-    const foe = this.other(side);
-    if (foe.pendingRaid > 0) return;                // 同一方最多排队一次突袭
-    side.meter = Math.min(CFG.METER_MAX, side.meter + n);
-    if (side.meter >= CFG.METER_MAX) {
-      side.meter = 0;
-      side.raidWarnT = CFG.RAID_WARNING_TIME;
-      this.state.comets.push({
-        x0: this.W / 2, y0: side.key === 'p' ? this.H - CFG.BOT_BAR - 10 : CFG.TOP_BAR + 10,
-        x1: this.W / 2, y1: this.midY(),
-        t: 0, life: 0.6, color: side.isAI ? '#ff5a7a' : '#ffd23c',
-      });
-      Sfx.attack();
-      this.hooks.raidWarn && this.hooks.raidWarn(side.key);
-    }
-  },
-
-  updateComets(dt) {
-    const s = this.state;
-    for (const c of [...s.comets]) {
-      c.t += dt;
-      if (c.t >= c.life) s.comets.splice(s.comets.indexOf(c), 1);
-    }
   },
 
   // ==================== 特效 ====================
@@ -1185,12 +1569,18 @@ const Game = {
     s.rings = s.rings.filter((r) => r.t < r.life);
     for (const f of s.flyers) f.t += dt;
     s.flyers = s.flyers.filter((f) => f.t < f.life);
+    for (const b of s.beams) b.t += dt;
+    s.beams = s.beams.filter((b) => b.t < b.life);
+    for (const c of s.comets) c.t += dt;
+    s.comets = s.comets.filter((c) => c.t < c.life);
     for (const side of this.sides()) {
       for (const c of side.cores) if (c && c.pulse > 0) c.pulse = Math.max(0, c.pulse - dt * 1.6);
     }
+    if (s.phase !== 'resolve') {
+      s.momentumShown += (s.momentum - s.momentumShown) * Math.min(1, dt * 8);
+    }
   },
 
-  // ==================== 结算 ====================
   endMatch(loserSide) {
     const s = this.state;
     if (s.phase === 'over') return;
@@ -1203,12 +1593,16 @@ const Game = {
     Tele.log('match_end', {
       result: s.result,
       round: s.round,
-      catches: s.p.catches, perfects: s.p.perfects,
       firstTier2: s.p.firstTier2, firstCapstone: s.p.firstCapstone,
       cores: s.p.cores.map((c) => (c ? c.type + c.lvl : '-')),
+      momentum: s.momentum,
     });
     if (s.result === 'win') { Sfx.win(); vibe([60, 40, 60, 40, 120]); }
     else { Sfx.over(); vibe(200); }
     this.hooks.gameover && this.hooks.gameover(s.result);
   },
 };
+
+function sPhaseSnap(phase) {
+  return phase !== 'resolve';
+}

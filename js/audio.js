@@ -6,6 +6,8 @@ const Sfx = (() => {
   let master = null;
   let filter = null;
   let lastHit = 0;
+  let lastShot = 0;
+  let shotN = 0;
   let muted = false;
 
   function ensure() {
@@ -71,9 +73,27 @@ const Sfx = (() => {
     katch()   { tone(480, 560, 0.05, 'sine', 0.08); },
     perfect() { tone(587, 784, 0.08, 'sine', 0.12); },
     fuse()    { [392, 494, 587, 784].forEach((f, i) => tone(f, null, 0.12, 'sine', 0.13, i * 0.06)); },
-    launch()  { tone(220, 440, 0.16, 'sine', 0.13); tone(330, 550, 0.14, 'sine', 0.09, 0.05); },
+    launch()  { shotN = 0; tone(220, 440, 0.16, 'sine', 0.13); tone(330, 550, 0.14, 'sine', 0.09, 0.05); },
     nova()    { tone(160, 70, 0.3, 'triangle', 0.17); tone(520, 200, 0.2, 'sine', 0.1); },
     freeze()  { [880, 740, 620].forEach((f, i) => tone(f, null, 0.1, 'sine', 0.1, i * 0.05)); },
+    aim()     { tone(330, 520, 0.12, 'sine', 0.12); },
+    shot() {
+      const n = performance.now();
+      if (n - lastShot < 28) return;
+      lastShot = n;
+      shotN++;
+      const f = 260 + (shotN % 8) * 36;
+      tone(f, f + 70, 0.035, 'sine', 0.05);
+    },
+    recall() {
+      const n = performance.now();
+      if (n - lastShot < 90) return;
+      lastShot = n;
+      tone(420, 220, 0.12, 'sine', 0.07);
+    },
+    forceRecall() { tone(180, 430, 0.22, 'sine', 0.11); },
+    momentum() { tone(300, 220, 0.18, 'sine', 0.1); },
+    advance() { tone(90, 55, 0.28, 'triangle', 0.13); },
     mute, unmute,
   };
 })();

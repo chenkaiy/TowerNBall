@@ -8,9 +8,9 @@
 <meta name="theme-color" content="#0d1220">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<title>球球守塔 V2 · 发射阵列 TowerNBall</title>
+<title>球球守塔 V3 · 齐射回合 TowerNBall</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>">
-<link rel="stylesheet" href="css/style.css?v=11">
+<link rel="stylesheet" href="css/style.css?v=20">
 </head>
 <body>
 <div id="app">
@@ -37,15 +37,14 @@
 <div id="start" class="overlay">
   <div class="panel">
     <div class="panel-emoji">🎯⚔️🤖</div>
-    <h2>球球守塔 · 发射阵列</h2>
+    <h2>球球守塔 · 齐射回合</h2>
     <p class="rules">
-      🔘 四个<b>炮口</b>装什么球，战场上就发射什么弹珠<br>
+      🎯 每轮只<b>瞄准一次</b>，松手发射整套弹珠<br>
+      ✨ 弹珠会自动反弹、爆炸和连锁，你负责观察<br>
       🃏 每回合双方看到<b>同样的三张球牌</b>，各选一张<br>
-      ⬆️ 两个相同的一级球<b>自动升到二阶</b><br>
-      ✨ 两个二阶球可<b>纯系进化</b>或<b>融合终极</b><br>
-      🏓 战斗时只做一件事：滑动板子接球，攒<b>专注</b><br>
-      ⚔️ 清怪填满<b>战势槽</b>，就会给对手投放突袭部队<br>
-      💔 谁先被突破三次谁输
+      ⬆️ 两个相同的一级球<b>自动升到二阶</b>，火力不会变少<br>
+      ⚔️ 双方每轮比较战果，表现更好就把<b>战势</b>推向对手<br>
+      💔 幸存敌人会在结算时下压，谁先被突破三次谁输
     </p>
     <button id="start-btn" class="primary-btn" type="button" disabled>加 载 中 …</button>
   </div>
@@ -69,7 +68,7 @@
 <script>
 // 按顺序加载脚本。本地调试时带时间戳，彻底避免改完代码却跑着旧缓存的问题。
 (function () {
-  var BUILD = '11';
+  var BUILD = '20';
   var local = location.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
   var v = local ? Date.now() : BUILD;
   var files = ['js/config.js', 'js/audio.js', 'js/game.js', 'js/render.js', 'js/ui.js', 'js/main.js'];

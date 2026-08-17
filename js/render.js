@@ -1,7 +1,7 @@
 // ============================================================
-//  战场渲染（Canvas）
-//  上半场 = 对手（简化渲染，只留能读懂胜负的信息）
-//  下半场 = 玩家（炮口行 / 专注条 / 三心 / 战势槽）
+//  战场渲染（Canvas）V3
+//  上半场 = 对手（简化） / 下半场 = 玩家
+//  中央发射器、瞄准预览、共享战势、回收线、回合结算
 // ============================================================
 const Render = {
   canvas: null,
@@ -71,33 +71,42 @@ const Render = {
 
     this.drawArenaTint(ctx, s.e, s);
     this.drawArenaTint(ctx, s.p, s);
-    this.drawDangerLine(ctx, s.e, s);
-    this.drawDangerLine(ctx, s.p, s);
+    this.drawReturnLine(ctx, s.e);
+    this.drawReturnLine(ctx, s.p);
+    this.drawDangerLine(ctx, s.e);
+    this.drawDangerLine(ctx, s.p);
     this.drawBricks(ctx, s.e, s, CFG.AI_DETAIL);
     this.drawBricks(ctx, s.p, s, 1);
     this.drawFx(ctx, s);
-    this.drawPaddle(ctx, s.e, s);
-    this.drawPaddle(ctx, s.p, s);
+    this.drawBeams(ctx, s);
+    this.drawLauncher(ctx, s.e, s);
+    this.drawLauncher(ctx, s.p, s);
+    if (s.phase === 'aim') this.drawAimPreview(ctx, s.p, s);
     this.drawProjectiles(ctx, s.e, s, CFG.AI_DETAIL);
     this.drawProjectiles(ctx, s.p, s, 1);
     this.drawRift(ctx, W, s);
     this.drawComets(ctx, s);
     this.drawTexts(ctx, s);
+    this.drawRoundResult(ctx, W, H, s);
 
     this.drawTopBar(ctx, W, s);
     this.drawBottomBar(ctx, W, H, s);
     this.drawFlyers(ctx, s);
     this.drawBanner(ctx, W, H, s);
+    this.drawAimHint(ctx, W, H, s);
 
     ctx.restore();
   },
 
-  // ---------- 半场底色：准备阶段压暗、濒危闪红 ----------
   drawArenaTint(ctx, side, s) {
     const W = Game.W;
     const h = side.yMax - side.yMin;
     if (s.phase === 'prepare') {
       ctx.fillStyle = 'rgba(6, 10, 22, .45)';
+      ctx.fillRect(0, side.yMin, W, h);
+    }
+    if ((s.phase === 'execute' || s.phase === 'recall') && side.volleyDone) {
+      ctx.fillStyle = 'rgba(6, 10, 22, .38)';
       ctx.fillRect(0, side.yMin, W, h);
     }
     if (side.hearts === 1 && s.phase !== 'over') {
@@ -106,13 +115,9 @@ const Render = {
       ctx.lineWidth = 3;
       ctx.strokeRect(1.5, side.yMin + 1.5, W - 3, h - 3);
     }
-    if (s.time < side.invulnUntil) {
-      ctx.fillStyle = `rgba(255, 90, 110, ${0.1 * ((side.invulnUntil - s.time) / CFG.BREACH_INVULN)})`;
-      ctx.fillRect(0, side.yMin, W, h);
-    }
   },
 
-  drawDangerLine(ctx, side, s) {
+  drawDangerLine(ctx, side) {
     const W = Game.W;
     const isP = !side.isAI;
     ctx.strokeStyle = isP ? 'rgba(255, 110, 130, .4)' : 'rgba(255, 200, 90, .3)';
@@ -125,7 +130,18 @@ const Render = {
     ctx.setLineDash([]);
   },
 
-  // ---------- 裂隙：回合标签 + 战斗计时 ----------
+  drawReturnLine(ctx, side) {
+    const W = Game.W;
+    ctx.strokeStyle = 'rgba(140, 190, 255, .22)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 5]);
+    ctx.beginPath();
+    ctx.moveTo(10, side.returnY);
+    ctx.lineTo(W - 10, side.returnY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  },
+
   drawRift(ctx, W, s) {
     const mid = Game.midY();
     const pulse = 0.55 + 0.25 * Math.sin(s.time * 4);
@@ -142,20 +158,9 @@ const Render = {
     ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(W, mid); ctx.stroke();
     ctx.globalAlpha = 1;
 
-    // 战斗剩余时间条
-    if (s.phase === 'combat') {
-      const f = clamp(s.combatT / CFG.COMBAT_TIME, 0, 1);
-      ctx.fillStyle = 'rgba(255,255,255,.1)';
-      ctx.fillRect(0, mid - 1.5, W, 3);
-      ctx.fillStyle = f < 0.25 ? '#ff8d5a' : '#8fd0ff';
-      ctx.fillRect(W / 2 - (W / 2) * f, mid - 1.5, W * f, 3);
-    }
+    this.drawSharedMomentum(ctx, W, mid, s);
 
-    const label = s.phase === 'prepare'
-      ? (s.round > CFG.ROUND_LIMIT ? '骤死' : `第 ${s.round} 回合 · 选球`)
-      : s.phase === 'resolve' ? '攻势结算'
-      : s.phase === 'combat' ? `第 ${s.round} 回合 · ${Math.ceil(s.combatT)}s`
-      : '';
+    const label = this.phaseLabel(s);
     if (!label) return;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -163,17 +168,57 @@ const Render = {
     const tw = ctx.measureText(label).width + 20;
     ctx.globalAlpha = 0.9;
     ctx.fillStyle = '#1a1430';
-    this.roundRect(ctx, W / 2 - tw / 2, mid - 9, tw, 18, 9);
+    this.roundRect(ctx, W / 2 - tw / 2, mid - 22, tw, 16, 8);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(190, 140, 255, .6)';
+    ctx.strokeStyle = 'rgba(190, 140, 255, .55)';
     ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.fillStyle = s.phase === 'prepare' ? '#ffd23c' : '#c9b8ff';
-    ctx.fillText(label, W / 2, mid + 0.5);
+    ctx.fillStyle = s.phase === 'prepare' || s.phase === 'aim' ? '#ffd23c' : '#c9b8ff';
+    ctx.fillText(label, W / 2, mid - 14);
     ctx.globalAlpha = 1;
   },
 
-  // ---------- 顶部：对手三心 / 战势 / 炮口 ----------
+  phaseLabel(s) {
+    if (s.phase === 'prepare') {
+      if (s.initialDraftsLeft > 0) return `开局选球 · ${3 - s.initialDraftsLeft}/2`;
+      return s.round > CFG.ROUND_LIMIT ? '骤死 · 选球' : `第 ${s.round} 回合 · 选球`;
+    }
+    if (s.phase === 'aim') return `第 ${s.round} 回合 · 瞄准`;
+    if (s.phase === 'launch') return `第 ${s.round} 回合 · 齐射`;
+    if (s.phase === 'execute') return `第 ${s.round} 回合 · 自动执行`;
+    if (s.phase === 'recall') return '回收中';
+    if (s.phase === 'resolve') return '本轮结算';
+    return '';
+  },
+
+  drawSharedMomentum(ctx, W, mid, s) {
+    const pad = 36;
+    const x0 = pad, x1 = W - pad, y = mid;
+    ctx.strokeStyle = 'rgba(255,255,255,.18)';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+
+    const shown = s.momentumShown != null ? s.momentumShown : s.momentum;
+    const t = clamp((shown + CFG.MOMENTUM_MAX) / (CFG.MOMENTUM_MAX * 2), 0, 1);
+    const x = x0 + (x1 - x0) * t;
+    const hot = Math.abs(shown) >= CFG.MOMENTUM_MAX - 0.2;
+    ctx.beginPath();
+    ctx.arc(x, y, hot ? 6.5 : 5.2, 0, Math.PI * 2);
+    ctx.fillStyle = shown > 0.15 ? '#ffd23c' : shown < -0.15 ? '#ff8d8d' : '#d0c4ff';
+    ctx.shadowColor = ctx.fillStyle;
+    ctx.shadowBlur = hot ? 14 : 8;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.font = '900 8px system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(190,210,255,.7)';
+    ctx.textAlign = 'left';
+    ctx.fillText('玩家', x0, y + 11);
+    ctx.textAlign = 'right';
+    ctx.fillText('AI', x1, y + 11);
+  },
+
   drawTopBar(ctx, W, s) {
     const e = s.e;
     ctx.fillStyle = 'rgba(10, 14, 26, .82)';
@@ -187,11 +232,9 @@ const Render = {
     ctx.font = '11px serif';
     ctx.fillText('🤖', 8, 11);
     this.drawHearts(ctx, 24, 11, e.hearts, s);
-    this.drawMeter(ctx, W - 8, 11, e, '#ff8d8d', true);
     this.drawCannons(ctx, e, s);
   },
 
-  // ---------- 底部：己方炮口 / 专注 / 三心 / 战势 ----------
   drawBottomBar(ctx, W, H, s) {
     const p = s.p;
     const y0 = H - CFG.BOT_BAR;
@@ -204,27 +247,6 @@ const Render = {
     const sy = y0 + 11;
     ctx.textBaseline = 'middle';
     this.drawHearts(ctx, 8, sy, p.hearts, s);
-    this.drawMeter(ctx, W - 8, sy, p, '#ffd23c', true);
-
-    // 专注条
-    const bx = 8 + 3 * 15 + 8, bw = W - bx - 98;
-    const f = p.focus / CFG.FOCUS_MAX;
-    ctx.fillStyle = 'rgba(255,255,255,.1)';
-    this.roundRect(ctx, bx, sy - 4, bw, 8, 4);
-    ctx.fill();
-    if (f > 0) {
-      const g = ctx.createLinearGradient(bx, 0, bx + bw, 0);
-      g.addColorStop(0, '#3fa9ff');
-      g.addColorStop(1, f > 0.85 ? '#ffd23c' : '#7fe8ff');
-      ctx.fillStyle = g;
-      this.roundRect(ctx, bx, sy - 4, Math.max(6, bw * f), 8, 4);
-      ctx.fill();
-    }
-    ctx.textAlign = 'left';
-    ctx.font = '900 8.5px system-ui, sans-serif';
-    ctx.fillStyle = f > 0.85 ? '#ffd23c' : '#8fa3c8';
-    ctx.fillText('专注 ' + Math.round(p.focus), bx + 4, sy + 0.5);
-
     this.drawCannons(ctx, p, s);
   },
 
@@ -241,27 +263,6 @@ const Render = {
     ctx.globalAlpha = 1;
   },
 
-  drawMeter(ctx, xRight, y, side, color, showLabel) {
-    const n = CFG.METER_MAX, r = 2.6, gap = 6.4;
-    const w = (n - 1) * gap;
-    const x0 = xRight - w;
-    const warn = side.raidWarnT > 0;
-    for (let i = 0; i < n; i++) {
-      const on = i < side.meter;
-      ctx.beginPath();
-      ctx.arc(x0 + i * gap, y, r, 0, Math.PI * 2);
-      ctx.fillStyle = warn ? '#ff5a5a' : on ? color : 'rgba(255,255,255,.16)';
-      ctx.fill();
-    }
-    if (showLabel) {
-      ctx.textAlign = 'right';
-      ctx.font = '900 8.5px system-ui, sans-serif';
-      ctx.fillStyle = warn ? '#ff8d8d' : 'rgba(160,180,215,.75)';
-      ctx.fillText(warn ? '战势满!' : '战势', x0 - 6, y + 0.5);
-    }
-  },
-
-  // ---------- 炮口行 ----------
   drawCannons(ctx, side, s) {
     const R = Game.cannonR(side);
     const prep = s.phase === 'prepare' && !side.isAI;
@@ -269,9 +270,8 @@ const Render = {
       const pos = Game.cannonPos(side, i);
       const core = side.cores[i];
       const pulse = core && core.pulse > 0 ? core.pulse : 0;
-      const r = R * (prep ? 1.15 : 1) * (1 + Math.min(0.35, pulse * 0.25));
+      const r = R * (prep ? 1.12 : 1) * (1 + Math.min(0.35, pulse * 0.25));
 
-      // 合成蓄光：图标变大 + 冲击环，取代原来的拖拽反馈
       if (pulse > 0) {
         const f = 1 - Math.min(1, pulse / 1.6);
         ctx.globalAlpha = Math.min(1, pulse) * 0.8;
@@ -283,7 +283,6 @@ const Render = {
         ctx.globalAlpha = 1;
       }
 
-      // 机械凹槽底座
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
       ctx.fillStyle = core ? 'rgba(26, 34, 56, .95)' : 'rgba(20, 26, 44, .7)';
@@ -297,7 +296,6 @@ const Render = {
         ctx.stroke();
         ctx.shadowBlur = 0;
 
-        // 终极球：外圈旋转双环
         if (CFG.isCapstone(core)) {
           ctx.globalAlpha = 0.7;
           for (let k = 0; k < 2; k++) {
@@ -316,7 +314,6 @@ const Render = {
         ctx.font = `${Math.round(r * 1.15)}px serif`;
         ctx.fillText(info.emoji, pos.x, pos.y + 0.5);
 
-        // 阶位标签
         const lab = CFG.isBase(core.type) ? CFG.coreLabel(core) : '★';
         ctx.font = `900 ${side.isAI ? 8 : 9.5}px system-ui, sans-serif`;
         ctx.fillStyle = '#0d1220';
@@ -340,18 +337,77 @@ const Render = {
         }
       }
 
-      // 发射瞬间的炮口闪光
-      if (s.launchT > 0 && core) {
-        ctx.globalAlpha = (s.launchT / CFG.LAUNCH_FLASH) * 0.85;
+      if (s.phase === 'launch' && core) {
+        ctx.globalAlpha = 0.45 + 0.35 * Math.sin(s.time * 18);
         const sp = this.glowSprite(CFG.BALL_TYPES[core.type].color);
-        const hs = r * 4;
+        const hs = r * 3.4;
         ctx.drawImage(sp, pos.x - hs / 2, pos.y - hs / 2, hs, hs);
         ctx.globalAlpha = 1;
       }
     }
   },
 
-  // ---------- 敌人 ----------
+  drawLauncher(ctx, side, s) {
+    const o = Game.launcherPos(side);
+    const live = s.phase === 'aim' || s.phase === 'launch' || s.phase === 'execute';
+    const r = live ? 11 : 8;
+    ctx.save();
+    ctx.translate(o.x, o.y);
+    ctx.rotate(side.sign > 0 ? 0 : Math.PI);
+    ctx.shadowColor = '#7ecbff';
+    ctx.shadowBlur = live ? 16 : 6;
+    ctx.fillStyle = live ? '#9fe8ff' : 'rgba(140,180,220,.55)';
+    ctx.beginPath();
+    ctx.moveTo(0, -12);
+    ctx.lineTo(8, 7);
+    ctx.lineTo(-8, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.arc(0, 3, r * 0.45, 0, Math.PI * 2);
+    ctx.fillStyle = '#d8f6ff';
+    ctx.fill();
+    ctx.restore();
+  },
+
+  drawAimPreview(ctx, side, s) {
+    const pts = Game.aimPreview(side);
+    if (!pts.length) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 210, 60, .85)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 6]);
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const last = pts[pts.length - 1];
+    ctx.fillStyle = '#ffd23c';
+    ctx.beginPath();
+    ctx.arc(last.x, last.y, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  },
+
+  drawAimHint(ctx, W, H, s) {
+    if (s.phase !== 'aim') return;
+    const y = s.p.launcherY - 28;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 12px system-ui, sans-serif';
+    const txt = '拖动选择角度 · 松手齐射';
+    const tw = ctx.measureText(txt).width + 18;
+    ctx.globalAlpha = 0.72 + 0.18 * Math.sin(s.time * 5);
+    ctx.fillStyle = 'rgba(12, 16, 30, .82)';
+    this.roundRect(ctx, W / 2 - tw / 2, y - 11, tw, 22, 11);
+    ctx.fill();
+    ctx.fillStyle = '#ffd23c';
+    ctx.fillText(txt, W / 2, y + 0.5);
+    ctx.globalAlpha = 1;
+  },
+
   drawBricks(ctx, side, s, detail) {
     const colors = { normal: '#3d4e75', elite: '#6a45c2', boss: '#a82f23' };
     const edge = { normal: '#5b6f9e', elite: '#9a74e8', boss: '#e05a4a' };
@@ -372,18 +428,26 @@ const Render = {
         ctx.fill();
         ctx.globalAlpha = born;
       }
-      if (k.slowUntil > s.time) {
-        ctx.globalAlpha = born * 0.32;
+      if (k.chill > 0) {
+        ctx.globalAlpha = born * Math.min(0.4, k.chill / 140);
         ctx.fillStyle = '#7fd4ff';
         this.roundRect(ctx, k.x, k.y, k.w, k.h, 6);
         ctx.fill();
         ctx.globalAlpha = born;
       }
-      if (k.stunUntil > s.time) {
-        ctx.globalAlpha = born * (0.5 + 0.4 * Math.sin(s.time * 22));
+      if (k.freezeTurns > 0) {
+        ctx.globalAlpha = born * (0.5 + 0.4 * Math.sin(s.time * 12));
         ctx.strokeStyle = '#7ecbff';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.2;
         this.roundRect(ctx, k.x, k.y, k.w, k.h, 6);
+        ctx.stroke();
+        ctx.globalAlpha = born;
+      }
+      if ((s.phase === 'prepare' || s.phase === 'aim') && Game.willLeakNext(side, k)) {
+        ctx.globalAlpha = born * (0.45 + 0.35 * Math.sin(s.time * 8));
+        ctx.strokeStyle = '#ff5a5a';
+        ctx.lineWidth = 2;
+        this.roundRect(ctx, k.x - 1, k.y - 1, k.w + 2, k.h + 2, 7);
         ctx.stroke();
         ctx.globalAlpha = born;
       }
@@ -401,7 +465,6 @@ const Render = {
         ctx.fillStyle = k.isRaid ? '#ffd6a8' : '#fff';
         ctx.fillText(String(Math.ceil(k.hp)), k.x + k.w / 2, k.y + k.h / 2 + 0.5);
       }
-      // 突袭单位必须一眼可辨，玩家要知道它来自对手的表现
       if (k.isRaid) {
         ctx.font = '9px serif';
         ctx.fillText('⚔️', k.x + 8, k.y + 6);
@@ -410,51 +473,23 @@ const Render = {
     }
   },
 
-  // ---------- 板子 ----------
-  drawPaddle(ctx, side, s) {
-    if (s.phase === 'prepare' || s.phase === 'menu') return;
-    const p = side.paddle;
-    const w = Game.paddleW(), h = CFG.PADDLE_H;
-    const x = p.x - w / 2, y = side.paddleY - h / 2;
-    const main = side.isAI ? '#ff7a8f' : '#5ec8ff';
-    const lit = side.isAI ? '#ffd0d8' : '#d8f2ff';
-
-    ctx.save();
-    ctx.shadowColor = main;
-    ctx.shadowBlur = 9 + p.flash * 18;
-    const g = ctx.createLinearGradient(x, y, x, y + h);
-    g.addColorStop(0, lit);
-    g.addColorStop(1, main);
-    ctx.fillStyle = g;
-    this.roundRect(ctx, x, y, w, h, h / 2);
-    ctx.fill();
-    ctx.restore();
-
-    const cw = w * CFG.PERFECT_ZONE;
-    ctx.globalAlpha = 0.5 + p.flash * 0.5;
-    ctx.fillStyle = '#ffd23c';
-    this.roundRect(ctx, p.x - cw / 2, y + 2, cw, h - 4, (h - 4) / 2);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-  },
-
-  // ---------- 弹珠：按元素给出不同形状，不只靠颜色区分 ----------
   drawProjectiles(ctx, side, s, detail) {
     for (const b of side.projectiles) {
       const info = CFG.BALL_TYPES[b.type];
       const color = info.color;
-      const sc = b.dockScale != null ? b.dockScale : 1;
-      const r = b.r * sc;
-      if (r < 0.6) continue;
+      const sc = b.scale != null ? b.scale : 1;
+      const r = b.r * (b.scale != null ? 1 : 1);
+      const visR = Math.max(0.5, r * (b.scale != null && b.recalling ? 1 : 1));
+      if (visR < 0.6) continue;
 
-      if (detail >= 1) {
+      if (detail >= 1 && !b.recalling) {
         for (let i = 0; i < b.trail.length; i++) {
           const t = b.trail[i];
           const f = (i + 1) / b.trail.length;
           ctx.globalAlpha = f * 0.26;
           ctx.fillStyle = color;
           ctx.beginPath();
-          ctx.arc(t.x, t.y, r * f * 0.8, 0, Math.PI * 2);
+          ctx.arc(t.x, t.y, visR * f * 0.8, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.globalAlpha = 1;
@@ -462,21 +497,22 @@ const Render = {
 
       ctx.save();
       ctx.translate(b.x, b.y);
+      ctx.globalAlpha = b.recalling ? 0.55 : 1;
       ctx.shadowColor = color;
       ctx.shadowBlur = (10 + b.lvl * 3) * detail;
 
-      const grad = ctx.createRadialGradient(-r * 0.35, -r * 0.35, r * 0.15, 0, 0, r);
+      const grad = ctx.createRadialGradient(-visR * 0.35, -visR * 0.35, visR * 0.15, 0, 0, visR);
       grad.addColorStop(0, '#ffffff');
       grad.addColorStop(0.35, color);
       grad.addColorStop(1, this.shade(color, -0.35));
       ctx.fillStyle = grad;
 
       if (info.shape === 'crystal') {
-        this.polygon(ctx, 6, r, b.spin * 0.5);
+        this.polygon(ctx, 6, visR, b.spin * 0.5);
         ctx.fill();
       } else {
         ctx.beginPath();
-        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.arc(0, 0, visR, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.shadowBlur = 0;
@@ -489,11 +525,10 @@ const Render = {
         ctx.beginPath();
         for (let i = 0; i < spikes; i++) {
           const a = b.spin + (i / spikes) * Math.PI * 2;
-          ctx.moveTo(Math.cos(a) * r * 0.85, Math.sin(a) * r * 0.85);
-          ctx.lineTo(Math.cos(a) * (r + 3.5), Math.sin(a) * (r + 3.5));
+          ctx.moveTo(Math.cos(a) * visR * 0.85, Math.sin(a) * visR * 0.85);
+          ctx.lineTo(Math.cos(a) * (visR + 3.5), Math.sin(a) * (visR + 3.5));
         }
         ctx.stroke();
-        ctx.globalAlpha = 1;
       } else if (info.shape === 'bolt') {
         ctx.strokeStyle = '#fff8c8';
         ctx.lineWidth = 1.4;
@@ -501,45 +536,40 @@ const Render = {
         ctx.beginPath();
         for (let i = 0; i <= 5; i++) {
           const a = b.spin * 2 + (i / 5) * Math.PI * 1.6;
-          const rr = r + 3 + (i % 2 ? 1.8 : -1.2);
+          const rr = visR + 3 + (i % 2 ? 1.8 : -1.2);
           const fn = i === 0 ? 'moveTo' : 'lineTo';
           ctx[fn](Math.cos(a) * rr, Math.sin(a) * rr);
         }
         ctx.stroke();
-        ctx.globalAlpha = 1;
       } else if (info.shape === 'crystal') {
         ctx.strokeStyle = 'rgba(255,255,255,.7)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         for (let i = 0; i < 3; i++) {
           const a = b.spin * 0.5 + (i / 3) * Math.PI;
-          ctx.moveTo(-Math.cos(a) * r * 0.7, -Math.sin(a) * r * 0.7);
-          ctx.lineTo(Math.cos(a) * r * 0.7, Math.sin(a) * r * 0.7);
+          ctx.moveTo(-Math.cos(a) * visR * 0.7, -Math.sin(a) * visR * 0.7);
+          ctx.lineTo(Math.cos(a) * visR * 0.7, Math.sin(a) * visR * 0.7);
         }
         ctx.stroke();
       } else {
-        // 融合终极：反向旋转双环
         ctx.globalAlpha = 0.85;
         for (let k = 0; k < 2; k++) {
           const a = b.spin * (k ? -1.5 : 2.1);
           ctx.beginPath();
-          ctx.arc(0, 0, r + 3.5 + k * 2.6, a, a + Math.PI * 1.15);
+          ctx.arc(0, 0, visR + 3.5 + k * 2.6, a, a + Math.PI * 1.15);
           ctx.strokeStyle = k ? '#ffffff' : color;
           ctx.lineWidth = 1.5;
           ctx.stroke();
         }
-        ctx.globalAlpha = 1;
       }
 
-      // 三级：额外一圈光环，等级不看数字也能读出来
       if (b.lvl === 3 && detail >= 1) {
         ctx.globalAlpha = 0.35 + 0.2 * Math.sin(s.time * 5);
         ctx.beginPath();
-        ctx.arc(0, 0, r + 7, 0, Math.PI * 2);
+        ctx.arc(0, 0, visR + 7, 0, Math.PI * 2);
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.2;
         ctx.stroke();
-        ctx.globalAlpha = 1;
       }
       ctx.restore();
     }
@@ -555,7 +585,6 @@ const Render = {
     ctx.closePath();
   },
 
-  // 球牌飞入炮口：把"我选的球去哪了"直接演出来
   drawFlyers(ctx, s) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -570,6 +599,23 @@ const Render = {
       ctx.shadowBlur = 14;
       ctx.font = `${Math.round(24 - p * 10)}px serif`;
       ctx.fillText(f.emoji, x, y);
+      ctx.restore();
+    }
+  },
+
+  drawBeams(ctx, s) {
+    for (const b of s.beams) {
+      const f = clamp(b.t / b.life, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = 1 - f;
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 2.4 * (1 - f);
+      ctx.shadowColor = b.color;
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.moveTo(b.x0, b.y0);
+      ctx.lineTo(b.x1, b.y1);
+      ctx.stroke();
       ctx.restore();
     }
   },
@@ -633,22 +679,60 @@ const Render = {
     ctx.globalAlpha = 1;
   },
 
-  // ---------- 突袭因果横幅：让"这批怪是对手打出来的"被看见 ----------
+  drawRoundResult(ctx, W, H, s) {
+    const r = s.resolve;
+    if (s.phase !== 'resolve' || !r) return;
+    if (r.step !== 'result' && r.step !== 'momentum') return;
+    const mid = Game.midY();
+    const y = mid + 28;
+    const p = r.pScore.toFixed(1);
+    const e = r.eScore.toFixed(1);
+    const dir = r.shift > 0 ? '战势 → AI  +' + Math.abs(r.shift)
+      : r.shift < 0 ? '战势 → 玩家  +' + Math.abs(r.shift)
+      : '战势不变';
+    const line1 = `本轮战果   你  ${p}   vs   ${e}  AI`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 12.5px system-ui, sans-serif';
+    const tw = Math.max(ctx.measureText(line1).width, ctx.measureText(dir).width) + 28;
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = 'rgba(12, 14, 28, .92)';
+    this.roundRect(ctx, W / 2 - tw / 2, y - 22, tw, 44, 12);
+    ctx.fill();
+    ctx.strokeStyle = r.shift > 0 ? '#ffd23c' : r.shift < 0 ? '#ff8d8d' : '#9db8ff';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    ctx.fillStyle = '#e8eeff';
+    ctx.fillText(line1, W / 2, y - 8);
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.font = '900 11.5px system-ui, sans-serif';
+    ctx.fillText(dir, W / 2, y + 10);
+    ctx.globalAlpha = 1;
+  },
+
   drawBanner(ctx, W, H, s) {
     let txt = null, color = '#ff5a5a';
-    if (s.e.raidWarnT > 0) {
-      txt = '⚠ 对手战势已满 · 下一轮遭遇突袭';
-    } else if (s.p.pendingRaid > 0 && s.phase !== 'combat') {
+    if (s.p.pendingRaid > 0 && (s.phase === 'prepare' || s.phase === 'aim' || s.phase === 'resolve')) {
       txt = `⚠ 突袭部队将在本回合抵达 ×${s.p.pendingRaid}`;
-    } else if (s.p.raidWarnT > 0) {
-      txt = '⚔️ 你的攻势将在下一轮抵达对面';
-      color = '#ffd23c';
-    } else if (s.e.pendingRaid > 0 && s.phase !== 'combat') {
+    } else if (s.e.pendingRaid > 0 && (s.phase === 'prepare' || s.phase === 'aim' || s.phase === 'resolve')) {
       txt = `⚔️ 你的突袭正在冲向对手 ×${s.e.pendingRaid}`;
       color = '#ffd23c';
+    } else if (s.p.activeRaidCount > 0 && (s.phase === 'prepare' || s.phase === 'aim')) {
+      txt = `⚠ 场上有突袭部队 ×${s.p.activeRaidCount}`;
+    } else if (s.e.activeRaidCount > 0 && (s.phase === 'prepare' || s.phase === 'aim')) {
+      txt = `⚔️ 对手正面对你的突袭 ×${s.e.activeRaidCount}`;
+      color = '#ffd23c';
+    } else if (s.resolve && s.resolve.raidTo === 'p') {
+      txt = '⚠ 战势已满 · 下一轮你将遭遇突袭';
+    } else if (s.resolve && s.resolve.raidTo === 'e') {
+      txt = '⚔️ 战势已满 · 下一轮对手将遭遇突袭';
+      color = '#ffd23c';
+    } else if ((s.phase === 'execute' || s.phase === 'recall') && s.p.volleyDone && !s.e.volleyDone) {
+      txt = '回收完成 · 看对手半场';
+      color = '#9fe8ff';
     }
     if (!txt) return;
-    const y = Game.midY() + (color === '#ffd23c' ? -34 : 34);
+    const y = Game.midY() + (color === '#ffd23c' ? -36 : 36);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = '900 11.5px system-ui, sans-serif';

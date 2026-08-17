@@ -1,56 +1,82 @@
 // ============================================================
-//  DOM 交互（V2）
-//  只有三种点击：点球牌 / 点替换目标 / 点进化结果；战斗时只滑板子
-//  没有拖拽、没有商店、没有出售、没有信息栏
+//  DOM 交互（V3）
+//  准备阶段：点球牌 / 点替换 / 点进化
+//  瞄准阶段：拖动瞄准线，松手齐射
 // ============================================================
 const UI = (() => {
   const $ = (id) => document.getElementById(id);
   const P = () => Game.state.p;
   let hudCache = {};
-  let sheetMode = null;      // draft | replace | evolve | wait
+  let sheetMode = null;
 
   function init() {
-    bindPaddle();
+    bindAim();
     bindButtons();
     bindHooks();
     document.addEventListener('contextmenu', (e) => e.preventDefault());
     hideSheet();
   }
 
-  // ---------- 板子：战场滑动 + 键盘 ----------
-  function bindPaddle() {
+  function bindAim() {
     const wrap = $('arena-wrap');
     const sheet = $('sheet');
     let holding = false;
-    const toX = (clientX) => {
+    let sx = 0, sy = 0, moved = false;
+
+    const toWorld = (clientX, clientY) => {
       const r = wrap.getBoundingClientRect();
-      return ((clientX - r.left) / r.width) * Game.W;
+      return {
+        x: ((clientX - r.left) / r.width) * Game.W,
+        y: ((clientY - r.top) / r.height) * Game.H,
+      };
     };
     const onUi = (e) => !!(e.target && e.target.closest && e.target.closest('#sheet'));
+
     wrap.addEventListener('pointerdown', (e) => {
-      // 选球面板在战场容器里。如果这里捕获指针，按钮的 click 永远到不了。
       if (onUi(e)) return;
+      if (!Game.state || Game.state.phase !== 'aim') return;
       holding = true;
-      Game.setPaddleX(toX(e.clientX));
+      moved = false;
+      sx = e.clientX; sy = e.clientY;
       try { wrap.setPointerCapture(e.pointerId); } catch (err) {}
     });
-    wrap.addEventListener('pointermove', (e) => { if (holding) Game.setPaddleX(toX(e.clientX)); });
-    const stop = () => { holding = false; };
+    wrap.addEventListener('pointermove', (e) => {
+      if (!holding || !Game.state || Game.state.phase !== 'aim') return;
+      if (Math.hypot(e.clientX - sx, e.clientY - sy) > 8) {
+        moved = true;
+        const w = toWorld(e.clientX, e.clientY);
+        Game.setAimFromPointer(w.x, w.y);
+      }
+    });
+    const stop = (e) => {
+      if (!holding) return;
+      holding = false;
+      if (Game.state && Game.state.phase === 'aim') Game.confirmAim();
+    };
     wrap.addEventListener('pointerup', stop);
     wrap.addEventListener('pointercancel', stop);
-    // 面板自己吃掉指针，避免冒泡到战场拖板逻辑
+
     ['pointerdown', 'pointermove', 'pointerup'].forEach((ev) => {
       sheet.addEventListener(ev, (e) => e.stopPropagation());
     });
 
-    const keymap = { ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right' };
     window.addEventListener('keydown', (e) => {
-      const k = keymap[e.key];
-      if (k) { Game.keys[k] = true; e.preventDefault(); }
+      const s = Game.state;
+      if (!s) return;
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+        Game.keys.left = true; e.preventDefault();
+      }
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+        Game.keys.right = true; e.preventDefault();
+      }
+      if (s.phase === 'aim' && (e.key === ' ' || e.key === 'Enter')) {
+        e.preventDefault();
+        Game.confirmAim();
+      }
     });
     window.addEventListener('keyup', (e) => {
-      const k = keymap[e.key];
-      if (k) Game.keys[k] = false;
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') Game.keys.left = false;
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') Game.keys.right = false;
     });
   }
 
@@ -66,7 +92,6 @@ const UI = (() => {
     });
   }
 
-  // ==================== 准备阶段面板 ====================
   function showSheet(title, hint) {
     $('sheet-title').textContent = title;
     $('sheet-hint').textContent = hint || '';
@@ -91,17 +116,18 @@ const UI = (() => {
       if (e) e.preventDefault();
       onClick();
     };
-    // pointerup 比 click 更稳：父层一旦捕获指针，click 就不会落到按钮上
     b.addEventListener('pointerup', go);
     b.addEventListener('click', go);
     return b;
   }
 
-  // ---------- 三选一 ----------
   function showDraft(draft) {
     sheetMode = 'draft';
     const s = Game.state;
-    showSheet(`第 ${s.round} 回合 · 选择新球`, tutorLine('draft'));
+    const title = s.initialDraftsLeft > 0
+      ? `开局选球 ${3 - s.initialDraftsLeft}/2`
+      : `第 ${s.round} 回合 · 选择新球`;
+    showSheet(title, tutorLine('draft'));
     const box = $('sheet-cards');
     box.innerHTML = '';
     draft.cards.forEach((type, i) => {
@@ -121,7 +147,6 @@ const UI = (() => {
     });
   }
 
-  // 点之前就告诉玩家会发生什么，规则不用背
   function previewAcquire(type) {
     const side = P();
     const same = side.cores.find((c) => c && c.type === type && c.lvl === 1);
@@ -156,11 +181,10 @@ const UI = (() => {
     showWaiting();
   }
 
-  // ---------- 满炮口时的替换 ----------
   function showReplace(type, targets) {
     sheetMode = 'replace';
     const t = CFG.BALL_TYPES[type];
-    showSheet(`炮口已满 · 换掉哪一个？`, `${t.emoji}${t.names[0]} 会顶替你点的炮口（终极球不能被替换）`);
+    showSheet(`炮口已满 · 换掉哪一个？`, `${t.emoji}${t.names[0]} 会顶替你点的炮口。也可以取消，保留现有阵容。`);
     const box = $('sheet-cards');
     box.innerHTML = '';
     P().cores.forEach((core, i) => {
@@ -180,16 +204,26 @@ const UI = (() => {
         }
       ));
     });
+    box.appendChild(cardEl(
+      `<span class="pc-emoji">↩️</span><span class="pc-name">取消，保留阵容</span>` +
+      `<span class="pc-out">本轮不拿这张牌</span>`,
+      'skip',
+      () => {
+        if (sheetMode !== 'replace') return;
+        Game.cancelReplace();
+        Sfx.click();
+        toast('保留现有炮口');
+        showWaiting();
+      }
+    ));
   }
 
-  // ---------- 等待揭示 AI ----------
   function showWaiting() {
     sheetMode = 'wait';
     $('sheet-cards').innerHTML = '';
     showSheet('对手正在选择……', '');
   }
 
-  // ---------- 进化：直接选结果，不用背配方 ----------
   function showEvolve(options) {
     sheetMode = 'evolve';
     showSheet('✨ 可进化 · 选一个结果', tutorLine('evolve'));
@@ -224,7 +258,6 @@ const UI = (() => {
     ));
   }
 
-  // ==================== 事件挂钩 ====================
   function bindHooks() {
     Game.hooks = {
       roundStart(r, boss, sudden) {
@@ -236,6 +269,7 @@ const UI = (() => {
         const t = CFG.BALL_TYPES[res.type];
         let msg = `🤖 对手选了 ${t.emoji}${t.names[0]}`;
         if (res.act === 'upgrade') msg = `🤖 对手把 ${t.emoji} 升到了二阶`;
+        if (res.act === 'discard') msg = '🤖 对手放弃了本轮球牌';
         showSheet(msg, '');
         Sfx.click();
       },
@@ -246,15 +280,17 @@ const UI = (() => {
         Sfx.ssr();
       },
       evolveReady(options) { showEvolve(options); },
-      combatStart() { hideSheet(); },
-      raidWarn(from) {
-        if (from === 'p') toast('⚔️ 战势槽满！攻势正在飞向对面');
-        else { toast('⚠️ 对手战势槽满了，下一轮会被突袭'); vibe(60); }
-      },
+      aimStart() { hideSheet(); },
+      launchStart() { hideSheet(); },
       raidSpawned(sideKey, n) {
-        if (sideKey === 'p') { toast(`⚔️ 突袭抵达 ×${n} · 这是对手上一轮打出来的`); markTutor('raid'); }
+        if (sideKey === 'p') { toast(`⚔️ 突袭抵达 ×${n} · 清掉可把战势拉回来`); markTutor('raid'); }
       },
-      raidCleared(sideKey) { if (sideKey === 'p') toast('🛡️ 突袭全部清空 · 专注爆发'); },
+      raidCleared(sideKey) { if (sideKey === 'p') toast('🛡️ 突袭全部清空 · 战势回拉 1'); },
+      resolveStart(info) {
+        if (!info) return;
+        if (info.shift > 0) toast('你本轮战果领先，战势向对手推进');
+        else if (info.shift < 0) toast('对手本轮战果更好，战势向你压过来');
+      },
       breach(sideKey, hearts) {
         if (sideKey === 'p') {
           flashHud();
@@ -267,19 +303,18 @@ const UI = (() => {
     };
   }
 
-  // ==================== 教学：只在暂停的准备阶段出现 ====================
   function tutorDone(key) {
-    try { return !!localStorage.getItem('tnb2_' + key); } catch (e) { return false; }
+    try { return !!localStorage.getItem('tnb3_' + key); } catch (e) { return false; }
   }
   function markTutor(key) {
-    try { localStorage.setItem('tnb2_' + key, '1'); } catch (e) {}
+    try { localStorage.setItem('tnb3_' + key, '1'); } catch (e) {}
   }
   function tutorLine(stage) {
     const s = Game.state, side = P();
     if (stage === 'draft') {
-      if (!tutorDone('draft')) { markTutor('draft'); return '选择一颗球，它会装进炮口并参与下一轮战斗'; }
+      if (!tutorDone('draft')) { markTutor('draft'); return '选择一颗球，它会装进炮口，瞄准后整套齐射'; }
       if (!tutorDone('tier2') && side.cores.some((c) => c && c.lvl === 1)) {
-        return '再选一个相同的球，会自动升级到二阶';
+        return '再选一个相同的球，会自动升级到二阶，齐射数量也会变多';
       }
       if (!tutorDone('evolve') && side.cores.filter((c) => c && c.lvl === 2).length === 1) {
         return '不同元素的二阶球可以发展出融合路线';
@@ -292,7 +327,6 @@ const UI = (() => {
     return '';
   }
 
-  // ==================== HUD / 提示 ====================
   function tick(force) {
     const s = Game.state;
     if (!s) return;
@@ -304,7 +338,16 @@ const UI = (() => {
     const total = CFG.ROUND_LIMIT;
     set('hud-round', s.round === 0 ? '准备开始'
       : s.round > total ? `骤死 +${s.round - total}` : `回合 ${s.round}/${total}`);
-    const phase = { prepare: '构筑中 · 战斗暂停', combat: '战斗中 · 滑动板子接球', resolve: '攻势结算', over: '对局结束', menu: '' }[s.phase] || '';
+    const phase = {
+      prepare: '构筑中 · 战斗暂停',
+      aim: '拖动瞄准 · 松手齐射',
+      launch: '齐射中',
+      execute: '自动执行 · 观察双方',
+      recall: '弹珠回收',
+      resolve: '本轮结算',
+      over: '对局结束',
+      menu: '',
+    }[s.phase] || '';
     set('hud-phase', phase);
     set('hud-best', `🏆 ${s.best}`);
   }
@@ -343,14 +386,12 @@ const UI = (() => {
     const s = Game.state;
     const win = result === 'win';
     const p = s.p;
-    const rate = p.catches > 0 ? Math.round((p.perfects / p.catches) * 100) : 0;
     const build = p.cores.filter(Boolean)
       .map((c) => CFG.BALL_TYPES[c.type].emoji + CFG.coreName(c)).join(' · ') || '空炮口';
     $('over-emoji').textContent = win ? '🎉🏆🎉' : '💔💥😭';
     $('over-title').textContent = win ? '胜利！对手三颗心碎了' : '三颗心都碎了…';
     $('over-stats').innerHTML =
       `撑到 <b>第 ${s.round} 回合</b> · 击杀 <b>${p.kills}</b><br>` +
-      `接球 <b>${p.catches}</b> 次 · 完美率 <b>${rate}%</b><br>` +
       `首次二阶 <b>第 ${p.firstTier2 || '-'} 回合</b> · 首次终极 <b>第 ${p.firstCapstone || '-'} 回合</b><br>` +
       `<span class="build-line">最终构筑：${build}</span>`;
     $('gameover').hidden = false;
